@@ -2,7 +2,7 @@
   "name": "lottery",
   "author": "Takaro",
   "description": "Players can buy tickets for a lottery, and the winner is chosen at random.",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "supportedGames": [
     "all"
   ],
@@ -78,5 +78,6 @@
       "description": null,
       "function": "src/cronjobs/drawLottery/index.js"
     }
-  }
+  },
+  "minTakaroVersion": "2.7.0"
 }

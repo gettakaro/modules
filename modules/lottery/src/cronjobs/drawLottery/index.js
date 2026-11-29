@@ -62,8 +62,24 @@ async function cleanUp(takaro, tickets) {
   await Promise.allSettled(deleteTasks);
 }
 
+const DRAW_LOCK_KEY = 'lottery_draw_lock';
+const DRAW_LOCK_TTL_MS = 5 * 60 * 1000;
+
 async function main() {
   const { gameServerId, module: mod } = data;
+
+  // GH #7504: the increment is atomic, so only one of two concurrent draws sees 1.
+  const lock = await takaro.variable.variableControllerIncrement({
+    key: DRAW_LOCK_KEY,
+    amount: 1,
+    expiresAt: new Date(Date.now() + DRAW_LOCK_TTL_MS).toISOString(),
+    gameServerId,
+    moduleId: mod.moduleId,
+  });
+  if (Number(lock.data.data.value) !== 1) {
+    console.log('drawLottery: a draw is already running, skipped');
+    return;
+  }
 
   let tickets = [];
 
