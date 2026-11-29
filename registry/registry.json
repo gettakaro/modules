@@ -163,15 +163,22 @@
     {
       "name": "dailyRewards",
       "description": "Provides daily login rewards with streak tracking",
-      "latestVersion": "1.0.0",
+      "latestVersion": "1.1.0",
       "versions": [
-        "1.0.0"
+        "1.0.0",
+        "1.1.0"
       ],
       "versionDetails": [
         {
           "version": "1.0.0",
           "sha256": "267ec2be6b913486650b94aa4345cc1a85345726719ad9b52f04fe18f9efd057",
           "requiredCapabilities": []
+        },
+        {
+          "version": "1.1.0",
+          "sha256": "84fb846b0a780198dfe735bb34c4e578b6b32c220a15b5ceeb9115ce43e5a8b5",
+          "requiredCapabilities": [],
+          "minTakaroVersion": "2.7.0"
         }
       ]
     },
@@ -364,10 +371,11 @@
     {
       "name": "lottery",
       "description": "Players can buy tickets for a lottery, and the winner is chosen at random.",
-      "latestVersion": "1.0.1",
+      "latestVersion": "1.1.0",
       "versions": [
         "1.0.0",
-        "1.0.1"
+        "1.0.1",
+        "1.1.0"
       ],
       "versionDetails": [
         {
@@ -383,6 +391,14 @@
           "requiredCapabilities": [
             "chat.send"
           ]
+        },
+        {
+          "version": "1.1.0",
+          "sha256": "5436b86975f621c1596d161f6331aa559a9a376b6a2d06be83bc43f12f43bc55",
+          "requiredCapabilities": [
+            "chat.send"
+          ],
+          "minTakaroVersion": "2.7.0"
         }
       ]
     },

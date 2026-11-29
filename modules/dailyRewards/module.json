@@ -2,7 +2,7 @@
   "name": "dailyRewards",
   "author": "Takaro",
   "description": "Provides daily login rewards with streak tracking",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "supportedGames": [
     "all"
   ],
@@ -141,5 +141,6 @@
     "utils": {
       "function": "src/functions/utils.js"
     }
-  }
+  },
+  "minTakaroVersion": "2.7.0"
 }

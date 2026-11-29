@@ -54,10 +54,7 @@ describe('referral-program: in-flight reclaim (VI-6)', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -236,10 +233,7 @@ describe('referral-program: rate limit (VI-7)', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -443,10 +437,7 @@ describe('referral-program: lifetime cap re-check in sweep (VI-15)', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -633,10 +624,7 @@ describe('referral-program: item payout with valid item (VI-16 path 1)', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -798,10 +786,7 @@ describe('referral-program: item payout currency-fallback when items array empty
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -963,10 +948,7 @@ describe('referral-program: pre-payout guard prevents double-payment (VI-1)', ()
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -1167,10 +1149,7 @@ describe('referral-program: concurrent stat updates do not lose increments (VI-2
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;

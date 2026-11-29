@@ -55,10 +55,7 @@ describe('referral-program: VIP multiplier (count=3 → +15%)', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -212,10 +209,7 @@ describe('referral-program: VIP multiplier cap at +25% (count=6)', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -359,10 +353,7 @@ describe('referral-program: reset-daily-counters cronjob', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -539,10 +530,7 @@ describe('referral-program: maxReferralsPerDay cap', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -675,10 +663,7 @@ describe('referral-program: /reftop ordering with multiple referrers', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -1041,10 +1026,7 @@ describe('referral-program: prizeIsCurrency=false item payout increments itemsEa
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
@@ -1207,10 +1189,7 @@ describe('referral-program: /refstats referee branch includes link info', () => 
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
