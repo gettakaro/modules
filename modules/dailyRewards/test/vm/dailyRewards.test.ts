@@ -72,6 +72,30 @@ const tests = [
   }),
 
   createModuleTest({
+    name: "An expired claim gate from yesterday's claim does not block today's /daily",
+    module: MODULE,
+    permissions: CLAIMER,
+    currency: START_BALANCE,
+    test: async function () {
+      seedYesterdaysClaim(this);
+      this.variables.insert({
+        key: GATE_KEY,
+        value: '2',
+        expiresAt: new Date(Date.now() - 29 * HOUR_MS).toISOString(),
+        gameServerId: this.gameServerId,
+        playerId: this.pog.playerId,
+        moduleId: this.moduleId,
+      });
+
+      const result = await this.runCommand('daily');
+
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(START_BALANCE + BASE_REWARD * 2);
+      expect(rowFor(this, GATE_KEY)?.value).to.equal('1');
+    },
+  }),
+
+  createModuleTest({
     name: 'Two simultaneous /daily claims pay once (GH #7488)',
     module: MODULE,
     permissions: CLAIMER,

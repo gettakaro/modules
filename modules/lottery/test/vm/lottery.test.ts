@@ -245,6 +245,7 @@ const tests = [
 
       expect(results.every((result) => result.success), JSON.stringify(results)).to.be.true;
       expect(prizePayouts(this)).to.have.length(1);
+      expect(JSON.stringify(results.map((result) => result.logs))).to.include('a draw is already running, skipped');
     },
   }),
 
