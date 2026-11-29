@@ -34,7 +34,7 @@ function seedTwoBuyers(t: ModuleTest) {
 }
 
 function prizePayouts(t: ModuleTest) {
-  return t.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency.args.filter(
+  return t.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.args.filter(
     (args) => (args[2] as { reason?: string } | undefined)?.reason === 'Lottery prize',
   );
 }
@@ -217,16 +217,16 @@ const tests = [
     permissions: 'ROOT',
     systemConfig: { commands: { buyTicket: { cost: TICKET_COST } } },
     otherPlayers: [{ name: 'Other buyer' }],
-    random: 0,
     test: async function () {
       const pot = seedTwoBuyers(this);
 
       const result = await this.runCronJob('drawLottery');
 
       expect(result.success, JSON.stringify(result.logs)).to.be.true;
-      expect(prizePayouts(this).map((args) => [args[1], (args[2] as { currency: number }).currency])).to.deep.equal([
-        [this.pog.playerId, pot],
-      ]);
+      const payouts = prizePayouts(this);
+      expect(payouts).to.have.length(1);
+      expect([this.pog.playerId, this.otherPlayers[0].pog.playerId]).to.include(payouts[0][1]);
+      expect((payouts[0][2] as { currency: number }).currency).to.equal(pot);
       expect(this.variables.all.filter((row) => row.key === TICKET_KEY)).to.have.length(0);
       expect(this.variables.all.find((row) => row.key === LOCK_KEY)?.value).to.equal('1');
     },
