@@ -39,10 +39,7 @@ describe('referral-program: /refcode command', () => {
     await cleanupTestGameServers(client);
     ctx = await startMockServer(client);
 
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;

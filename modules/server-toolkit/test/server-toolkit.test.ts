@@ -648,10 +648,7 @@ describe('toolkit: admin commands', () => {
     ctx = await startMockServer(client);
 
     // Enable economy for currency tests
-    await client.settings.settingsControllerSet('economyEnabled', {
-      gameServerId: ctx.gameServer.id,
-      value: 'true',
-    });
+    await client.settings.settingsControllerSet('economyEnabled', ctx.gameServer.id, { value: 'true' });
 
     const mod = await pushModule(client, MODULE_DIR);
     moduleId = mod.id;
