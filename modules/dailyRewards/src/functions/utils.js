@@ -2,6 +2,7 @@ import { takaro, checkPermission } from '@takaro/helpers';
 
 export const DAILY_KEY = 'daily_timestamp';
 export const STREAK_KEY = 'daily_streak';
+export const CLAIM_GATE_KEY = 'daily_claim_gate';
 
 export async function getMultiplier(pog) {
   const perm = checkPermission(pog, 'DAILY_REWARD_MULTIPLIER');

@@ -1,5 +1,8 @@
 import { takaro, data, TakaroUserError } from '@takaro/helpers';
-import { DAILY_KEY, STREAK_KEY, getMultiplier } from './utils.js';
+import { CLAIM_GATE_KEY, DAILY_KEY, STREAK_KEY, getMultiplier } from './utils.js';
+
+// The gate only has to outlive one run: after it, the new daily_timestamp refuses the claim.
+const CLAIM_GATE_TTL_MS = 5 * 60 * 1000;
 
 async function main() {
   const { pog, gameServerId, module: mod } = data;
@@ -16,17 +19,33 @@ async function main() {
 
   const now = new Date();
   let streak = 1;
+  let hoursSinceLastClaim;
 
   if (lastClaimRes.data.data.length > 0) {
     const lastClaim = new Date(JSON.parse(lastClaimRes.data.data[0].value));
-    const hoursSinceLastClaim = (now - lastClaim) / (1000 * 60 * 60);
+    hoursSinceLastClaim = (now - lastClaim) / (1000 * 60 * 60);
 
     // Check if 24 hours have passed
     if (hoursSinceLastClaim < 24) {
       const nextClaimTime = new Date(lastClaim.getTime() + 24 * 60 * 60 * 1000);
       throw new TakaroUserError(`You can claim your next reward at ${nextClaimTime.toLocaleString()}`);
     }
+  }
 
+  // GH #7488: the increment is atomic, so only one of two concurrent claims sees 1.
+  const gate = await takaro.variable.variableControllerIncrement({
+    key: CLAIM_GATE_KEY,
+    amount: 1,
+    expiresAt: new Date(now.getTime() + CLAIM_GATE_TTL_MS).toISOString(),
+    gameServerId,
+    playerId: pog.playerId,
+    moduleId: mod.moduleId,
+  });
+  if (Number(gate.data.data.value) !== 1) {
+    throw new TakaroUserError('Your daily reward is already being claimed.');
+  }
+
+  if (lastClaimRes.data.data.length > 0) {
     // Get current streak
     const streakRes = await takaro.variable.variableControllerSearch({
       filters: {
