@@ -1,6 +1,6 @@
 import { expect } from '../../../../test/support/expect.ts';
 import { describe } from 'node:test';
-import { createModuleTest } from '@takaro/module-test';
+import { createModuleTest, type ModuleTest } from '@takaro/module-test';
 
 const MODULE = new URL('../../', import.meta.url);
 
@@ -14,6 +14,30 @@ const TICKET_COST = 50;
 const OTHER_MODULE_ID = 'b7c3e9a1-4f28-4d6b-9a05-2e8c7d1f3b60';
 const OTHER_GAME_SERVER_ID = '3a9f5d84-6c17-4e2a-8b13-5f0d9c4a7e21';
 const OTHER_KEY = 'lottery_tickets_refunded';
+
+const LOCK_KEY = 'lottery_draw_lock';
+const PROFIT_MARGIN = 0.1;
+
+/** Two buyers with one ticket each; the pot after the default profit margin. */
+function seedTwoBuyers(t: ModuleTest) {
+  const buyers = [t.pog.playerId, t.otherPlayers[0].pog.playerId];
+  for (const playerId of buyers) {
+    t.variables.insert({
+      key: TICKET_KEY,
+      value: JSON.stringify({ amount: 1 }),
+      gameServerId: t.gameServerId,
+      moduleId: t.moduleId,
+      playerId,
+    });
+  }
+  return 2 * TICKET_COST * (1 - PROFIT_MARGIN);
+}
+
+function prizePayouts(t: ModuleTest) {
+  return t.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency.args.filter(
+    (args) => (args[2] as { reason?: string } | undefined)?.reason === 'Lottery prize',
+  );
+}
 
 const PURCHASES = [
   { cost: 0, amount: 1 },
@@ -159,6 +183,68 @@ const tests = [
       expect(this.messages[0].message).to.equal('No one has bought any tickets. The lottery has been cancelled.');
       expect(this.messages[0].recipientGameId).to.be.undefined;
       expect(this.pms()).to.deep.equal([]);
+    },
+  }),
+
+  createModuleTest({
+    name: 'A live draw lock makes drawLottery a no-op (GH #7504)',
+    module: MODULE,
+    permissions: 'ROOT',
+    systemConfig: { commands: { buyTicket: { cost: TICKET_COST } } },
+    otherPlayers: [{ name: 'Other buyer' }],
+    test: async function () {
+      seedTwoBuyers(this);
+      this.variables.insert({
+        key: LOCK_KEY,
+        value: '1',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        gameServerId: this.gameServerId,
+        moduleId: this.moduleId,
+      });
+
+      const result = await this.runCronJob('drawLottery');
+
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(prizePayouts(this)).to.have.length(0);
+      expect(this.messages).to.have.length(0);
+      expect(this.variables.all.filter((row) => row.key === TICKET_KEY)).to.have.length(2);
+    },
+  }),
+
+  createModuleTest({
+    name: 'A draw pays the pot once and leaves the draw lock set',
+    module: MODULE,
+    permissions: 'ROOT',
+    systemConfig: { commands: { buyTicket: { cost: TICKET_COST } } },
+    otherPlayers: [{ name: 'Other buyer' }],
+    random: 0,
+    test: async function () {
+      const pot = seedTwoBuyers(this);
+
+      const result = await this.runCronJob('drawLottery');
+
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(prizePayouts(this).map((args) => [args[1], (args[2] as { currency: number }).currency])).to.deep.equal([
+        [this.pog.playerId, pot],
+      ]);
+      expect(this.variables.all.filter((row) => row.key === TICKET_KEY)).to.have.length(0);
+      expect(this.variables.all.find((row) => row.key === LOCK_KEY)?.value).to.equal('1');
+    },
+  }),
+
+  createModuleTest({
+    name: 'Two simultaneous drawLottery runs pay the pot once (GH #7504)',
+    module: MODULE,
+    permissions: 'ROOT',
+    systemConfig: { commands: { buyTicket: { cost: TICKET_COST } } },
+    otherPlayers: [{ name: 'Other buyer' }],
+    test: async function () {
+      seedTwoBuyers(this);
+
+      const results = await Promise.all([this.runCronJob('drawLottery'), this.runCronJob('drawLottery')]);
+
+      expect(results.every((result) => result.success), JSON.stringify(results)).to.be.true;
+      expect(prizePayouts(this)).to.have.length(1);
     },
   }),
 
