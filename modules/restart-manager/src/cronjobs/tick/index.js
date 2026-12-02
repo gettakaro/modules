@@ -3,6 +3,9 @@ import {
   MINUTE_MS,
   TICK_SLACK_MS,
   STALE_MS,
+  LOOKBACK_MS,
+  acquireLock,
+  releaseLock,
   getState,
   setState,
   getSetting,
@@ -21,6 +24,22 @@ import {
 } from './rm-helpers.js';
 
 async function main() {
+  const { gameServerId, module: mod } = data;
+  // One tick (or admin command) at a time. A busy lock means another tick is still restarting or an admin
+  // command is running: skip, the next minute looks again.
+  const lock = await acquireLock(gameServerId, mod.moduleId);
+  if (!lock) {
+    console.log('tick: another tick or restart command is running, skipped');
+    return;
+  }
+  try {
+    await tick();
+  } finally {
+    await releaseLock(lock);
+  }
+}
+
+async function tick() {
   const { gameServerId, module: mod } = data;
   const config = mod.userConfig;
   const moduleId = mod.moduleId;
@@ -51,11 +70,16 @@ async function main() {
     });
   };
 
+  // Never earlier than the planned time: a hold can start at the first warning, before originalAt.
+  // Returns the real time left, for the warning text.
   const startCountdown = async (minutes) => {
     const pending = state.pending;
-    pending.at = new Date(now + minutes * MINUTE_MS).toISOString();
-    pending.warned = warnings.filter((w) => w >= minutes);
+    const at = Math.max(new Date(pending.originalAt).getTime(), now + minutes * MINUTE_MS);
+    pending.at = new Date(at).toISOString();
+    const leftMinutes = Math.round((at - now) / MINUTE_MS);
+    pending.warned = warnings.filter((w) => w >= leftMinutes);
     pending.postponed = null;
+    return at - now;
   };
 
   // 1. Drop a countdown that is long overdue (Takaro or the game server was down).
@@ -69,7 +93,8 @@ async function main() {
     const compiled = compileSchedules(config);
     const lead = (warnings[0] || 0) * MINUTE_MS;
     const lastScheduled = state.lastScheduledAt ? new Date(state.lastScheduledAt).getTime() : 0;
-    const from = Math.max(now - TICK_SLACK_MS, lastScheduled + 1);
+    // Look back a little: a cron run that comes late must not skip a restart (lastScheduledAt stops doubles).
+    const from = Math.max(now - LOOKBACK_MS, lastScheduled + 1);
     const at = firstScheduledBetween(compiled, makeZoneReader(config.timezone), from, now + lead + TICK_SLACK_MS);
     if (at !== null) {
       state.lastScheduledAt = new Date(at).toISOString();
@@ -109,10 +134,10 @@ async function main() {
         console.log(`tick: max delay reached (on hold for: ${pending.postponed.reason}), forcing the restart`);
         const reason = pending.postponed.reason;
         pending.forced = true;
-        await startCountdown(resumeMinutes);
+        const left = await startCountdown(resumeMinutes);
         const message = fill(config.forcedMessage, {
           reason,
-          time: humanDuration(resumeMinutes * MINUTE_MS),
+          time: humanDuration(left),
           prefix: ctx.prefix,
         });
         await broadcast(gameServerId, message);
@@ -125,8 +150,8 @@ async function main() {
           pending.postponed.reason = reason;
         } else {
           console.log('tick: safe again, resuming the countdown');
-          await startCountdown(resumeMinutes);
-          await sendWarning(gameServerId, config, resumeMinutes * MINUTE_MS, ctx, true);
+          const left = await startCountdown(resumeMinutes);
+          await sendWarning(gameServerId, config, left, ctx, true);
         }
       }
     }

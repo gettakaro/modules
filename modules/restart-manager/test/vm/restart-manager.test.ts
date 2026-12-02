@@ -213,7 +213,7 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'restart on 7 Days to Die saves with saveworld, kicks everyone, then uses Takaro shutdown',
+    name: 'restart on 7 Days to Die kicks everyone, saves with saveworld, then uses Takaro shutdown',
     module: MODULE,
     now: at(0),
     userConfig: { kickAllBeforeShutdown: true, bloodMoonDelay: false },
@@ -226,6 +226,10 @@ const tests = [
       const result = await this.runCronJob('tick');
       expect(result.success, JSON.stringify(result.logs)).to.be.true;
       expect(consoleCommands(this)).to.deep.equal(['saveworld']);
+      // Kick first, then save: nothing done after the save is lost.
+      expect(this.client.stubs.gameserver.gameServerControllerKickPlayer!.firstCall.calledBefore(
+        this.client.stubs.gameserver.gameServerControllerExecuteCommand!.lastCall,
+      )).to.be.true;
       const kicked = this.client.stubs.gameserver.gameServerControllerKickPlayer!.getCalls().map((c) => c.args[1]);
       expect(kicked).to.have.members([this.pog.playerId, this.otherPlayers[0].pog.playerId]);
       expect(this.client.stubs.gameserver.gameServerControllerKickPlayer!.firstCall.args[2]).to.deep.equal({
@@ -744,6 +748,86 @@ const tests = [
       const result = await this.runCronJob('tick');
       expect(result.success, JSON.stringify(result.logs)).to.be.true;
       expect(broadcasts(this)).to.have.length(1);
+    },
+  }),
+
+  // ---------- review fixes: lock, never early, late tick, kick order ----------
+  createModuleTest({
+    name: 'two ticks at once restart the server only once',
+    module: MODULE,
+    now: at(0, 3),
+    setup: function () {
+      seedState(this, countdown());
+    },
+    test: async function () {
+      const results = await Promise.all([this.runCronJob('tick'), this.runCronJob('tick')]);
+      expect(results.every((r) => r.success), JSON.stringify(results.map((r) => r.logs))).to.be.true;
+      expect(this.client.stubs.gameserver.gameServerControllerShutdown).to.have.been.calledOnce;
+      expect(JSON.stringify(results.map((r) => r.logs))).to.include('skipped');
+    },
+  }),
+
+  createModuleTest({
+    name: 'a tick while an admin command holds the lock does nothing',
+    module: MODULE,
+    now: at(0, 3),
+    setup: function () {
+      seedState(this, countdown());
+      this.variables.insert({
+        key: 'restart_manager_lock',
+        value: '1',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        gameServerId: this.gameServerId,
+        moduleId: this.moduleId,
+      });
+    },
+    test: async function () {
+      await this.runCronJob('tick');
+      expect(this.client.stubs.gameserver.gameServerControllerShutdown).to.not.have.been.called;
+      expect(readState(this).pending).to.not.equal(null);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a hold that clears before the planned time never restarts early',
+    module: MODULE,
+    now: at(-25),
+    setup: function () {
+      seedState(this, countdown({ warned: [30], postponed: { since: iso(at(-30)), reason: '6 players online', lastCheckAt: iso(at(-30)) } }));
+    },
+    test: async function () {
+      await this.runCronJob('tick');
+      const state = readState(this);
+      expect(state.pending.postponed).to.equal(null);
+      // Resume would be 5 minutes from now (03:40), but the restart was announced for 04:00.
+      expect(state.pending.at).to.equal(iso(AT_0400));
+      expect(state.pending.warned).to.deep.equal([30]);
+      expect(broadcasts(this)).to.deep.equal(['Server restart in 25 minutes. Find a safe spot and log out in time.']);
+    },
+  }),
+
+  createModuleTest({
+    name: 'no warnings and a late cron run (20 s): the restart still runs',
+    module: MODULE,
+    now: at(0, 20),
+    userConfig: { warningMinutes: [] },
+    test: async function () {
+      await this.runCronJob('tick');
+      expect(this.client.stubs.gameserver.gameServerControllerShutdown).to.have.been.calledOnce;
+      // The next tick must not pick the same minute again.
+      await this.runCronJob('tick');
+      expect(this.client.stubs.gameserver.gameServerControllerShutdown).to.have.been.calledOnce;
+    },
+  }),
+
+  createModuleTest({
+    name: 'cron parser: */2 day-of-month with a weekday means both, a stray comma is invalid',
+    module: MODULE,
+    now: at(-185),
+    userConfig: { schedules: ['0 4 */2 * mon,'] },
+    test: async function () {
+      await this.runCommand('restartstatus');
+      expect(this.pms()).to.deep.equal(['No server restart is scheduled.']);
     },
   }),
 ];

@@ -8,6 +8,38 @@ export const MINUTE_MS = 60 * 1000;
 export const TICK_SLACK_MS = 15 * 1000;
 // A countdown whose restart time passed this long ago (Takaro or the server was down) is dropped.
 export const STALE_MS = 15 * MINUTE_MS;
+// How far back a tick looks for a scheduled minute it may have missed (a late cron run).
+export const LOOKBACK_MS = 2 * MINUTE_MS;
+const LOCK_KEY = 'restart_manager_lock';
+const LOCK_MS = 3 * MINUTE_MS;
+
+/**
+ * Atomic lock shared by the tick and the admin commands, so they act one at a time: no double restart
+ * from two ticks, and no tick restarting after an admin cancelled. Only the caller that sees 1 holds it;
+ * a refused try changes nothing (an increment never moves a live row's expiry). Returns the lock row or null.
+ */
+export async function acquireLock(gameServerId, moduleId, tries = 1) {
+  for (let i = 0; i < tries; i++) {
+    const res = await takaro.variable.variableControllerIncrement({
+      key: LOCK_KEY,
+      amount: 1,
+      expiresAt: new Date(Date.now() + LOCK_MS).toISOString(),
+      gameServerId,
+      moduleId,
+    });
+    if (Number(res.data.data.value) === 1) return res.data.data;
+  }
+  return null;
+}
+
+export async function releaseLock(lock) {
+  if (!lock) return;
+  try {
+    await takaro.variable.variableControllerDelete(lock.id);
+  } catch (err) {
+    console.log(`restart-manager: could not release the lock (it expires by itself): ${err}`);
+  }
+}
 
 // ---------- variables ----------
 
@@ -262,6 +294,8 @@ export async function unsafeReason({ gameServerId, moduleId, config, gameType, n
 
 // ---------- the restart itself ----------
 
+const KICK_BATCH = 8;
+
 /**
  * Save, kick and shut down. The caller has already cleared the pending restart from the state,
  * so a failure here never loops.
@@ -274,6 +308,30 @@ export async function executeRestart({ gameServerId, config, ctx }) {
   await broadcast(gameServerId, message);
   await announceDiscord(config, message);
 
+  // Kick first, then save: nothing players do after the save is lost.
+  if (config.kickAllBeforeShutdown) {
+    let kicked = 0;
+    try {
+      const online = await countOnline(gameServerId);
+      const reason = fill(config.kickMessage, { prefix: ctx.prefix });
+      // Small parallel batches: fast with many players, well under the sandbox cap of 16 requests.
+      for (let i = 0; i < online.length; i += KICK_BATCH) {
+        const results = await Promise.allSettled(
+          online
+            .slice(i, i + KICK_BATCH)
+            .map((pog) => takaro.gameserver.gameServerControllerKickPlayer(gameServerId, pog.playerId, { reason })),
+        );
+        for (const r of results) {
+          if (r.status === 'fulfilled') kicked++;
+          else console.error(`restart-manager: a kick failed: ${r.reason}`);
+        }
+      }
+    } catch (err) {
+      console.error(`restart-manager: could not list online players to kick: ${err}`);
+    }
+    console.log(`restart-manager: kicked ${kicked} player(s)`);
+  }
+
   const saveCommand = String(commands.saveCommand || '').trim();
   if (config.saveBeforeShutdown && saveCommand) {
     try {
@@ -282,27 +340,6 @@ export async function executeRestart({ gameServerId, config, ctx }) {
     } catch (err) {
       console.error(`restart-manager: save command '${saveCommand}' failed: ${err}`);
     }
-  }
-
-  if (config.kickAllBeforeShutdown) {
-    let kicked = 0;
-    try {
-      const online = await countOnline(gameServerId);
-      // Sequential on purpose: the module sandbox caps concurrent outbound requests.
-      for (const pog of online) {
-        try {
-          await takaro.gameserver.gameServerControllerKickPlayer(gameServerId, pog.playerId, {
-            reason: fill(config.kickMessage, { prefix: ctx.prefix }),
-          });
-          kicked++;
-        } catch (err) {
-          console.error(`restart-manager: kick of player ${pog.playerId} failed: ${err}`);
-        }
-      }
-    } catch (err) {
-      console.error(`restart-manager: could not list online players to kick: ${err}`);
-    }
-    console.log(`restart-manager: kicked ${kicked} player(s)`);
   }
 
   const shutdownCommand = String(commands.shutdownCommand || '').trim();
@@ -327,6 +364,7 @@ const NAMES = {
 };
 
 function parseValue(token, min, max) {
+  if (token === '') throw new Error('empty value (a stray comma or dash?)');
   const lower = token.toLowerCase();
   const value = NAMES[lower] !== undefined ? NAMES[lower] : Number(token);
   if (!Number.isInteger(value) || value < min || value > max) {
@@ -356,7 +394,8 @@ function parseField(field, min, max) {
     }
     for (let v = from; v <= to; v += step) allowed.add(v);
   }
-  return { allowed, any: field === '*' };
+  // Like vixie cron: any field starting with * (also */2) counts as "any" for the day-of-month/week OR rule.
+  return { allowed, any: field.startsWith('*') };
 }
 
 /** Parses a 5-field cron expression (minute hour day-of-month month day-of-week). Throws on invalid input. */

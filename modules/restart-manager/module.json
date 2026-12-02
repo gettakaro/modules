@@ -1,8 +1,8 @@
 {
   "name": "restart-manager",
   "author": "Takaro",
-  "description": "Scheduled server restarts that warn players and wait for a safe moment. Set restart times as cron expressions (default 04:00 UTC every day). Players get countdown warnings (default 30, 15, 5 and 1 minutes before). Before the shutdown the module can save the world and kick everyone, with a save and shutdown command per game (7 Days to Die saveworld, Rust server.save, Minecraft save-all); by default Takaro's own shutdown is used. Safe window: a restart waits while it would hurt players and tries again every few minutes, up to a max delay. Built-in checks: 7 Days to Die blood moon (game time and BloodMoonDay), at least N players online, a recent PvP kill, and your own console checks (run a command, wait while the output matches a pattern). Admins use restartnow <minutes> and restartcancel; everyone can type restartstatus. Optional Discord announcements.",
-  "summary": "Scheduled restarts with countdown warnings (30/15/5/1 min), optional save and kick-all, per-game save/shutdown commands (Takaro shutdown by default) and a safe window: wait during a 7 Days to Die blood moon, while N players are online, after a PvP kill or while a console check matches, up to a max delay. Admin restartnow/restartcancel, player restartstatus.",
+  "description": "Scheduled server restarts that warn players and wait for a safe moment. Set restart times as cron expressions (default 04:00 UTC every day). Players get countdown warnings (default 30, 15, 5 and 1 minutes before). Before the shutdown the module can save the world and kick everyone, with a save and shutdown command per game (7 Days to Die saveworld, Rust server.save, Minecraft save-all); by default Takaro's own shutdown is used. Safe window: a restart waits while it would hurt players and tries again every few minutes, up to a max delay. Built-in checks: 7 Days to Die blood moon (game time and BloodMoonDay), at least N players online, a recent PvP kill, and your own console checks (run a command, wait while the output matches a pattern). Admins use restartnow <minutes> and restartcancel; everyone can type restartstatus. Optional Discord announcements. Note: the module shuts the server down; your host or panel must start it again (most do this automatically).",
+  "summary": "Scheduled restarts with countdown warnings (30/15/5/1 min), optional save and kick-all, per-game save/shutdown commands (Takaro shutdown by default) and a safe window: wait during a 7 Days to Die blood moon, while N players are online, after a PvP kill or while a console check matches, up to a max delay. Admin restartnow/restartcancel, player restartstatus. Your host must start the server again after the shutdown.",
   "version": "1.0.0",
   "supportedGames": [
     "all"
@@ -85,32 +85,64 @@
             "title": "7 Days to Die",
             "type": "object",
             "properties": {
-              "saveCommand": { "title": "Save command", "type": "string", "default": "saveworld" },
-              "shutdownCommand": { "title": "Shutdown command (empty = Takaro shutdown)", "type": "string", "default": "" }
+              "saveCommand": {
+                "title": "Save command",
+                "type": "string",
+                "default": "saveworld"
+              },
+              "shutdownCommand": {
+                "title": "Shutdown command (empty = Takaro shutdown)",
+                "type": "string",
+                "default": ""
+              }
             }
           },
           "rust": {
             "title": "Rust",
             "type": "object",
             "properties": {
-              "saveCommand": { "title": "Save command", "type": "string", "default": "server.save" },
-              "shutdownCommand": { "title": "Shutdown command (empty = Takaro shutdown)", "type": "string", "default": "" }
+              "saveCommand": {
+                "title": "Save command",
+                "type": "string",
+                "default": "server.save"
+              },
+              "shutdownCommand": {
+                "title": "Shutdown command (empty = Takaro shutdown)",
+                "type": "string",
+                "default": ""
+              }
             }
           },
           "minecraft": {
             "title": "Minecraft",
             "type": "object",
             "properties": {
-              "saveCommand": { "title": "Save command", "type": "string", "default": "save-all" },
-              "shutdownCommand": { "title": "Shutdown command (empty = Takaro shutdown)", "type": "string", "default": "" }
+              "saveCommand": {
+                "title": "Save command",
+                "type": "string",
+                "default": "save-all"
+              },
+              "shutdownCommand": {
+                "title": "Shutdown command (empty = Takaro shutdown)",
+                "type": "string",
+                "default": ""
+              }
             }
           },
           "other": {
             "title": "Other games",
             "type": "object",
             "properties": {
-              "saveCommand": { "title": "Save command", "type": "string", "default": "" },
-              "shutdownCommand": { "title": "Shutdown command (empty = Takaro shutdown)", "type": "string", "default": "" }
+              "saveCommand": {
+                "title": "Save command",
+                "type": "string",
+                "default": ""
+              },
+              "shutdownCommand": {
+                "title": "Shutdown command (empty = Takaro shutdown)",
+                "type": "string",
+                "default": ""
+              }
             }
           }
         }
@@ -204,9 +236,19 @@
             "pattern"
           ],
           "properties": {
-            "command": { "type": "string", "title": "Console command" },
-            "pattern": { "type": "string", "title": "Wait while output matches (regex)" },
-            "reason": { "type": "string", "title": "Reason shown to players", "default": "the server is busy" }
+            "command": {
+              "type": "string",
+              "title": "Console command"
+            },
+            "pattern": {
+              "type": "string",
+              "title": "Wait while output matches (regex)"
+            },
+            "reason": {
+              "type": "string",
+              "title": "Reason shown to players",
+              "default": "the server is busy"
+            }
           }
         }
       },
@@ -330,5 +372,6 @@
     "rm-helpers": {
       "function": "src/functions/rm-helpers.js"
     }
-  }
+  },
+  "minTakaroVersion": "2.7.0"
 }
