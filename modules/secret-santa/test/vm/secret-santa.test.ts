@@ -8,6 +8,10 @@ const SIGNUP_KEY = `santa_signup:${SEASON}`;
 const GIFT_KEY = `santa_gift:${SEASON}`;
 const STATE_KEY = `santa_state:${SEASON}`;
 const TOLD_KEY = `santa_told:${SEASON}`;
+const PAID_KEY = `santa_paid:${SEASON}`;
+const CRON_KEY = `santa_cron:${SEASON}`;
+const REVEAL_LOCK_KEY = `santa_lock_reveal:${SEASON}`;
+const PAIR_LOCK_KEY = `santa_lock_pair:${SEASON}`;
 const MANAGE = [{ permission: 'SECRET_SANTA_MANAGE' }];
 
 const SIGNUP_DAY = new Date('2026-12-01T19:00:00.000Z');
@@ -202,7 +206,7 @@ const tests = [
       const everyone = people(this);
       for (const size of [2, 3, 4, 5]) {
         for (const seed of [0, 0.2, 0.5, 0.8, 0.999]) {
-          for (const r of [...this.variables.all]) this.variables.delete(r.id);
+          for (const r of [...this.variables.all]) this.variables.delete(r.id, SIGNUP_DAY);
           for (const p of everyone.slice(0, size)) seedSignup(this, p);
           const res = await this.runCommand('santa', {}, { chatMessage: '/santa pair' });
           expect(res.success, JSON.stringify(res.logs)).to.be.true;
@@ -380,7 +384,8 @@ const tests = [
       expect(pmsTo(this, 'g-bob')).to.deep.equal([]);
       expect(pmsTo(this, 'g-carol')).to.deep.equal(['Secret Santa reminder: send your gift to Dave with /santa gift <amount> (4 days left).']);
       expect(pmsTo(this, 'g-dave')).to.deep.equal([]);
-      expect(stateOf(this).lastReminderDay).to.equal('12-20');
+      expect(JSON.parse(rows(this, CRON_KEY)[0].value).lastReminderDay).to.equal('12-20');
+      expect(stateOf(this).lastReminderDay).to.equal(undefined);
       await this.runCronJob('santa-tick');
       expect(this.messages).to.have.length(2);
     },
@@ -650,6 +655,151 @@ const tests = [
       const c = await this.runCronJob('santa-tick');
       expect(c.success).to.be.true;
       expect(this.messages).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a live reveal lock stops a second, concurrent reveal from paying',
+    module: MODULE,
+    settings: { currencyName: 'coins' },
+    now: REVEAL_DAY,
+    otherPlayers: OTHERS,
+    setup: function () {
+      const all = people(this);
+      seedState(this, { pairs: cycle(all) });
+      seedGift(this, all[0].playerId, all[1].playerId, 300);
+      this.variables.insert({ key: REVEAL_LOCK_KEY, value: '1', expiresAt: new Date(REVEAL_DAY.getTime() + 60000).toISOString(), gameServerId: this.gameServerId, moduleId: this.moduleId });
+    },
+    test: async function () {
+      const bob = this.otherPlayers[0].player.id;
+      const before = this.currency.balanceOf(bob);
+      const r = await this.runCronJob('santa-tick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(bob)).to.equal(before);
+      expect(stateOf(this).revealedAt).to.equal(undefined);
+      expect(this.messages).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a live draw lock stops a second, concurrent draw',
+    module: MODULE,
+    settings: { currencyName: 'coins' },
+    now: DRAW_DAY,
+    otherPlayers: OTHERS,
+    setup: function () {
+      for (const p of people(this)) seedSignup(this, p);
+      this.variables.insert({ key: PAIR_LOCK_KEY, value: '1', expiresAt: new Date(DRAW_DAY.getTime() + 60000).toISOString(), gameServerId: this.gameServerId, moduleId: this.moduleId });
+    },
+    test: async function () {
+      const r = await this.runCronJob('santa-tick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(stateOf(this)).to.equal(null);
+      expect(this.messages).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a failed payout is retried without paying anyone twice, then the held gift goes back to its Santa',
+    module: MODULE,
+    settings: { currencyName: 'coins' },
+    now: REVEAL_DAY,
+    otherPlayers: OTHERS,
+    setup: function () {
+      const [you, bob] = people(this);
+      const ghost = { playerId: 'ghost-player', name: 'Ghost', gameId: 'g-ghost' };
+      // You -> Bob -> Ghost -> You. Ghost has no player on this server, so paying them fails.
+      seedState(this, { pairs: cycle([you, bob, ghost]) });
+      seedGift(this, you.playerId, bob.playerId, 50);
+      seedGift(this, bob.playerId, ghost.playerId, 100);
+    },
+    test: async function () {
+      const [you, bob] = people(this);
+      const before = [you, bob].map((p) => this.currency.balanceOf(p.playerId));
+      const dropLock = () => {
+        for (const row of rows(this, REVEAL_LOCK_KEY)) this.variables.delete(row.id, REVEAL_DAY);
+      };
+
+      for (let run = 1; run <= 2; run++) {
+        const r = await this.runCronJob('santa-tick');
+        expect(r.success, JSON.stringify(r.logs)).to.be.true;
+        expect(stateOf(this).revealedAt).to.equal(undefined);
+        expect(stateOf(this).payAttempts).to.equal(run);
+        expect(broadcasts(this)).to.deep.equal([]);
+        dropLock();
+      }
+      // Bob's 50 was paid on the first run only.
+      expect(this.currency.balanceOf(bob.playerId)).to.equal(before[1] + 50);
+      const gift = await this.runCommand('santa', {}, { chatMessage: '/santa gift 100' });
+      expect(this.userError(gift)).to.equal('The Secret Santa gift deadline has passed.');
+
+      const last = await this.runCronJob('santa-tick');
+      expect(last.success, JSON.stringify(last.logs)).to.be.true;
+      const state = stateOf(this);
+      expect(state.revealedAt).to.be.a('string');
+      expect(state.results.find((x: any) => x.giver === bob.playerId)).to.include({ paid: false, refunded: true });
+      expect(this.currency.balanceOf(bob.playerId)).to.equal(before[1] + 50 + 100);
+      expect(this.currency.balanceOf(you.playerId)).to.equal(before[0]);
+      expect(broadcasts(this)[0]).to.equal('Merry Christmas! Secret Santa reveal: 2 of 3 Santas sent a gift.');
+    },
+  }),
+
+  createModuleTest({
+    name: 'reset during a half-finished reveal refunds only the gifts that were not paid out',
+    module: MODULE,
+    settings: { currencyName: 'coins' },
+    permissions: MANAGE,
+    now: REVEAL_DAY,
+    otherPlayers: OTHERS,
+    setup: function () {
+      const all = people(this);
+      seedState(this, { pairs: cycle(all), revealStartedAt: REVEAL_DAY.toISOString(), payAttempts: 1 });
+      seedGift(this, all[0].playerId, all[1].playerId, 50);
+      seedGift(this, all[1].playerId, all[2].playerId, 100);
+      this.variables.insert({ key: PAID_KEY, value: '50', gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: all[1].playerId });
+    },
+    test: async function () {
+      const [you, bob] = people(this);
+      const before = [you, bob].map((p) => this.currency.balanceOf(p.playerId));
+      const r = await this.runCommand('santa', {}, { chatMessage: '/santa reset' });
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(you.playerId)).to.equal(before[0]);
+      expect(this.currency.balanceOf(bob.playerId)).to.equal(before[1] + 100);
+      expect(this.variables.all).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'in January the cron finishes last year\'s reveal that never ran',
+    module: MODULE,
+    settings: { currencyName: 'coins' },
+    now: new Date('2027-01-05T12:00:00.000Z'),
+    otherPlayers: OTHERS,
+    setup: function () {
+      const all = people(this);
+      seedState(this, { pairs: cycle(all) });
+      seedGift(this, all[0].playerId, all[1].playerId, 300);
+    },
+    test: async function () {
+      const bob = this.otherPlayers[0].player.id;
+      const before = this.currency.balanceOf(bob);
+      const r = await this.runCronJob('santa-tick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(bob)).to.equal(before + 300);
+      expect(stateOf(this).revealedAt).to.be.a('string');
+    },
+  }),
+
+  createModuleTest({
+    name: 'admin pair before sign-up opens is refused and does not cancel the year',
+    module: MODULE,
+    settings: { currencyName: 'coins' },
+    permissions: MANAGE,
+    now: BEFORE_DAY,
+    test: async function () {
+      const r = await this.runCommand('santa', {}, { chatMessage: '/santa pair' });
+      expect(this.userError(r)).to.equal('Sign-up has not opened yet (opens Nov 1).');
+      expect(stateOf(this)).to.equal(null);
     },
   }),
 ];

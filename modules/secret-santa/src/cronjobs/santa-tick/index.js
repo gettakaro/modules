@@ -6,7 +6,8 @@ import {
   phaseOf,
   formatDate,
   getState,
-  saveState,
+  getCronMarks,
+  saveCronMarks,
   getSignups,
   getGifts,
   broadcast,
@@ -29,9 +30,19 @@ async function main() {
   }
 
   const clock = localClock(config);
-  const { row, state } = await getState(gameServerId, moduleId, clock.season);
+  const { state } = await getState(gameServerId, moduleId, clock.season);
   const phase = phaseOf(config, clock, state);
   const ctx = await textContext(gameServerId);
+
+  // Last year's event was drawn but never revealed (module off over New Year): finish it so no gift is stuck.
+  if (phase === 'before') {
+    const lastYear = { ...clock, season: clock.season - 1 };
+    const prev = await getState(gameServerId, moduleId, lastYear.season);
+    if (prev.state.pairs && !prev.state.revealedAt) {
+      await revealNow(gameServerId, mod, lastYear, ctx);
+      return;
+    }
+  }
   const reminderDue = clock.hour >= (Number(config.reminderHour) || 0);
 
   if (phase === 'pair-due') {
@@ -43,8 +54,13 @@ async function main() {
     return;
   }
 
-  if (phase === 'signup' && config.dailySignupBroadcast && reminderDue && state.lastSignupDay !== clock.today) {
-    await saveState(gameServerId, moduleId, clock.season, row, { ...state, lastSignupDay: clock.today });
+  const wantSignup = phase === 'signup' && config.dailySignupBroadcast && reminderDue;
+  const wantReminder = phase === 'gifting' && config.dailyReminders && reminderDue;
+  if (!wantSignup && !wantReminder) return;
+  const { row: marksRow, marks } = await getCronMarks(gameServerId, moduleId, clock.season);
+
+  if (wantSignup && marks.lastSignupDay !== clock.today) {
+    await saveCronMarks(gameServerId, moduleId, clock.season, marksRow, { ...marks, lastSignupDay: clock.today });
     const signups = await getSignups(gameServerId, moduleId, clock.season);
     await broadcast(
       gameServerId,
@@ -53,8 +69,8 @@ async function main() {
     return;
   }
 
-  if (phase === 'gifting' && config.dailyReminders && reminderDue && state.lastReminderDay !== clock.today) {
-    await saveState(gameServerId, moduleId, clock.season, row, { ...state, lastReminderDay: clock.today });
+  if (wantReminder && marks.lastReminderDay !== clock.today) {
+    await saveCronMarks(gameServerId, moduleId, clock.season, marksRow, { ...marks, lastReminderDay: clock.today });
     const gifts = await getGifts(gameServerId, moduleId, clock.season);
     const online = await onlinePlayers(gameServerId);
     let reminded = 0;

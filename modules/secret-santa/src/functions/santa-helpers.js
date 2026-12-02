@@ -10,6 +10,26 @@ export const signupKey = (season) => `santa_signup:${season}`;
 export const giftKey = (season) => `santa_gift:${season}`;
 export const toldKey = (season) => `santa_told:${season}`;
 export const stateKey = (season) => `santa_state:${season}`;
+export const paidKey = (season) => `santa_paid:${season}`;
+export const cronKey = (season) => `santa_cron:${season}`;
+const MAX_PAY_ATTEMPTS = 3;
+const lockKey = (season, step) => `santa_lock_${step}:${season}`;
+const LOCK_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * True for exactly one of several concurrent callers: the increment is atomic, so only one sees 1.
+ * The lock expires after one run; later runs are stopped by the saved state (pairs / revealedAt).
+ */
+async function acquireLock(gameServerId, moduleId, season, step) {
+  const res = await takaro.variable.variableControllerIncrement({
+    key: lockKey(season, step),
+    amount: 1,
+    expiresAt: new Date(Date.now() + LOCK_TTL_MS).toISOString(),
+    gameServerId,
+    moduleId,
+  });
+  return Number(res.data.data.value) === 1;
+}
 
 export async function getSetting(key, gameServerId, fallback) {
   try {
@@ -84,7 +104,7 @@ export function phaseOf(config, clock, state) {
   if (state?.revealedAt) return 'done';
   if (state?.cancelled) return 'cancelled';
   if (state?.pairs) {
-    if (clock.today >= config.revealDate) return 'reveal-due';
+    if (state.revealStartedAt || clock.today >= config.revealDate) return 'reveal-due';
     if (clock.today <= config.giftDeadline) return 'gifting';
     return 'closed';
   }
@@ -115,6 +135,18 @@ export async function getState(gameServerId, moduleId, season) {
   const row = await findOne(gameServerId, moduleId, stateKey(season));
   if (!row) return { row: null, state: {} };
   return { row, state: parseJson(row.value) ?? {} };
+}
+
+/** Cron bookkeeping (last broadcast / reminder day), kept apart so the cron never rewrites the main state. */
+export async function getCronMarks(gameServerId, moduleId, season) {
+  const row = await findOne(gameServerId, moduleId, cronKey(season));
+  return { row, marks: (row && parseJson(row.value)) || {} };
+}
+
+export async function saveCronMarks(gameServerId, moduleId, season, row, marks) {
+  const value = JSON.stringify(marks);
+  if (row) await takaro.variable.variableControllerUpdate(row.id, { value });
+  else await takaro.variable.variableControllerCreate({ key: cronKey(season), value, gameServerId, moduleId });
 }
 
 export async function saveState(gameServerId, moduleId, season, row, state) {
@@ -233,6 +265,10 @@ export function reminderLine(config, ctx, clock, receiverName) {
  */
 export async function pairNow(gameServerId, mod, clock, ctx) {
   const { moduleId, userConfig: config } = mod;
+  if (!(await acquireLock(gameServerId, moduleId, clock.season, 'pair'))) {
+    console.log('secret-santa: a draw is already running, skipped');
+    return { state: (await getState(gameServerId, moduleId, clock.season)).state, changed: false };
+  }
   const { row, state } = await getState(gameServerId, moduleId, clock.season);
   if (state.pairs || state.cancelled || state.revealedAt) return { state, changed: false };
 
@@ -262,6 +298,9 @@ export async function pairNow(gameServerId, mod, clock, ctx) {
 }
 
 function revealLines(result, ctx) {
+  if (result.paid === false) {
+    return [`Your Secret Santa this year was ${result.giverName}, but their gift could not be paid out. Ask an admin.`];
+  }
   if (result.amount > 0 && !result.fromServer) {
     const lines = [`Merry Christmas! Your Secret Santa was ${result.giverName}. They gave you ${result.amount} ${ctx.currency}.`];
     if (result.note) lines.push(`Note from ${result.giverName}: ${result.note}`);
@@ -294,29 +333,68 @@ export function revealLinesFor(result, ctx) {
   return revealLines(result, ctx);
 }
 
-/** Pays out the held gifts (and the fallback gift), broadcasts the reveal, PMs online receivers. */
+/**
+ * Pays one receiver once. A per-receiver marker is created before the money moves, so a rerun never pays twice;
+ * it is removed again when the payment fails, so a rerun retries it.
+ */
+async function payOnce(gameServerId, moduleId, season, playerId, amount, label) {
+  try {
+    await takaro.variable.variableControllerCreate({ key: paidKey(season), value: String(amount), gameServerId, moduleId, playerId });
+  } catch {
+    if (await findOne(gameServerId, moduleId, paidKey(season), playerId)) return true;
+    return false;
+  }
+  try {
+    await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, playerId, { currency: amount });
+    return true;
+  } catch (err) {
+    console.log(`secret-santa: could not pay ${amount} to ${label}: ${err}`);
+    const marker = await findOne(gameServerId, moduleId, paidKey(season), playerId);
+    if (marker) await takaro.variable.variableControllerDelete(marker.id).catch(() => {});
+    return false;
+  }
+}
+
+/**
+ * Pays out the held gifts (and the fallback gift), broadcasts the reveal, PMs online receivers.
+ * Resumable: payouts that fail are retried on the next run (up to MAX_PAY_ATTEMPTS runs); after that a
+ * held gift goes back to its Santa, so money is never lost and never paid twice.
+ */
 export async function revealNow(gameServerId, mod, clock, ctx) {
   const { moduleId, userConfig: config } = mod;
+  // Only one run gets past the lock, so a cron run and an admin reveal cannot both pay out.
+  if (!(await acquireLock(gameServerId, moduleId, clock.season, 'reveal'))) {
+    console.log('secret-santa: a reveal is already running, skipped');
+    return { state: (await getState(gameServerId, moduleId, clock.season)).state, changed: false };
+  }
   const { row, state } = await getState(gameServerId, moduleId, clock.season);
   if (!state.pairs || state.revealedAt) return { state, changed: false };
 
-  // Mark revealed before paying anything, so a second run stops here instead of paying twice.
-  let current = { ...state, revealedAt: new Date().toISOString() };
+  // From here on new gifts are refused and the cron keeps retrying until every payout is done.
+  const attempts = (Number(state.payAttempts) || 0) + 1;
+  let current = { ...state, revealStartedAt: state.revealStartedAt ?? new Date().toISOString(), payAttempts: attempts };
   const savedRow = await saveState(gameServerId, moduleId, clock.season, row, current);
 
   const gifts = await getGifts(gameServerId, moduleId, clock.season);
   const fallback = Number(config.fallbackGift) || 0;
+  const lastTry = attempts >= MAX_PAY_ATTEMPTS;
   const results = [];
+  let unpaid = 0;
   for (const pair of state.pairs) {
     const gift = gifts.get(pair.giver);
     const amount = gift ? Number(gift.amount) || 0 : fallback;
-    if (amount > 0) {
+    let paid = amount <= 0 || (await payOnce(gameServerId, moduleId, clock.season, pair.receiver, amount, pair.receiverName));
+    let refunded = false;
+    if (!paid && lastTry && gift) {
+      // The receiver cannot be paid: give the held gift back to the Santa instead of losing it.
       try {
-        await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, pair.receiver, { currency: amount });
+        await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, pair.giver, { currency: amount });
+        refunded = true;
       } catch (err) {
-        console.log(`secret-santa: could not pay ${amount} to ${pair.receiverName}: ${err}`);
+        console.log(`secret-santa: could not refund ${amount} to ${pair.giverName}: ${err}`);
       }
     }
+    if (!paid) unpaid++;
     results.push({
       giver: pair.giver,
       giverName: pair.giverName,
@@ -325,9 +403,16 @@ export async function revealNow(gameServerId, mod, clock, ctx) {
       amount,
       fromServer: !gift,
       note: gift?.note || '',
+      paid,
+      refunded,
     });
   }
-  current = { ...current, results };
+  if (unpaid > 0 && !lastTry) {
+    console.log(`secret-santa: ${unpaid} payouts failed, retrying on the next run (attempt ${attempts}/${MAX_PAY_ATTEMPTS})`);
+    return { state: current, changed: false, unpaid };
+  }
+
+  current = { ...current, revealedAt: new Date().toISOString(), results };
   await saveState(gameServerId, moduleId, clock.season, savedRow, current);
 
   const sent = results.filter((r) => !r.fromServer).length;
@@ -346,7 +431,7 @@ export async function revealNow(gameServerId, mod, clock, ctx) {
     const gameId = online.get(r.receiver);
     if (gameId) await tellReveal(gameServerId, moduleId, clock.season, r, gameId, ctx);
   }
-  return { state: current, changed: true };
+  return { state: current, changed: true, unpaid };
 }
 
 /** Deletes every variable of a season. Refunds held gifts when the reveal has not happened yet. */
@@ -354,9 +439,12 @@ export async function resetSeason(gameServerId, mod, clock) {
   const { moduleId } = mod;
   const { row, state } = await getState(gameServerId, moduleId, clock.season);
   const gifts = await getGifts(gameServerId, moduleId, clock.season);
+  const paidRows = await searchAll({ key: [paidKey(clock.season)], gameServerId: [gameServerId], moduleId: [moduleId] });
+  const paidTo = new Set(paidRows.map((r) => r.playerId));
   let refunded = 0;
   for (const [giverId, gift] of gifts) {
-    if (!state.revealedAt && Number(gift.amount) > 0) {
+    // A gift already paid out in a half-finished reveal is not refunded: that would create money.
+    if (!state.revealedAt && Number(gift.amount) > 0 && !paidTo.has(gift.receiver)) {
       try {
         await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, giverId, { currency: Number(gift.amount) });
         refunded++;
@@ -370,6 +458,12 @@ export async function resetSeason(gameServerId, mod, clock) {
     ...[...gifts.values()].map((g) => g.row),
     ...(await searchAll({ key: [signupKey(clock.season)], gameServerId: [gameServerId], moduleId: [moduleId] })),
     ...(await searchAll({ key: [toldKey(clock.season)], gameServerId: [gameServerId], moduleId: [moduleId] })),
+    ...paidRows,
+    ...(await searchAll({
+      key: [cronKey(clock.season), lockKey(clock.season, 'pair'), lockKey(clock.season, 'reveal')],
+      gameServerId: [gameServerId],
+      moduleId: [moduleId],
+    })),
   ];
   for (const r of rows) {
     try {

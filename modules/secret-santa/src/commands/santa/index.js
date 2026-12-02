@@ -86,7 +86,9 @@ async function showStatus(c) {
     }
     for (const r of mine) {
       if (r.giver === player.id) {
-        await pm(r.fromServer ? `You were the Secret Santa of ${r.receiverName} but sent no gift.` : `You were the Secret Santa of ${r.receiverName} and gave ${r.amount} ${ctx.currency}.`);
+        if (r.fromServer) await pm(`You were the Secret Santa of ${r.receiverName} but sent no gift.`);
+        else if (r.refunded) await pm(`You were the Secret Santa of ${r.receiverName}. Your gift could not be delivered and was returned to you.`);
+        else await pm(`You were the Secret Santa of ${r.receiverName} and gave ${r.amount} ${ctx.currency}.`);
       }
     }
     return;
@@ -125,8 +127,12 @@ async function join(c) {
       moduleId,
       playerId: player.id,
     });
-  } catch {
-    throw new TakaroUserError('You are already signed up for Secret Santa.');
+  } catch (err) {
+    if (await findSignup(gameServerId, moduleId, clock.season, player.id)) {
+      throw new TakaroUserError('You are already signed up for Secret Santa.');
+    }
+    console.log(`secret-santa: sign-up for ${player.name} failed: ${err}`);
+    throw new TakaroUserError('Sign-up failed, please try again.');
   }
   const total = (await getSignups(gameServerId, moduleId, clock.season)).length;
   await player.pm(`You joined Secret Santa! Names are drawn after ${formatDate(config.signupEnd)}. Leave with ${ctx.prefix}santa leave.`);
@@ -174,8 +180,12 @@ async function gift(c) {
       playerId: player.id,
     });
     created = res.data.data;
-  } catch {
-    throw new TakaroUserError('You already sent your Secret Santa gift.');
+  } catch (err) {
+    if (await findGift(gameServerId, moduleId, clock.season, player.id)) {
+      throw new TakaroUserError('You already sent your Secret Santa gift.');
+    }
+    console.log(`secret-santa: gift from ${player.name} failed: ${err}`);
+    throw new TakaroUserError('Sending your gift failed, please try again. No money was taken.');
   }
   try {
     await takaro.playerOnGameserver.playerOnGameServerControllerDeductCurrency(gameServerId, player.id, { currency: amount });
@@ -251,9 +261,12 @@ async function main() {
     case 'draw': {
       requireManage(pog);
       if (state.pairs) throw new TakaroUserError('The names are already drawn.');
-      if (phase === 'done' || phase === 'cancelled') throw new TakaroUserError(`Secret Santa is ${phase === 'done' ? 'over' : 'cancelled'} this year. Use ${ctx.prefix}santa reset to start again.`);
+      if (phase === 'done' || phase === 'cancelled') throw new TakaroUserError(`Secret Santa is ${phase === 'done' ? 'over' : 'cancelled'} this year.`);
+      if (phase === 'before') throw new TakaroUserError(`Sign-up has not opened yet (opens ${formatDate(config.signupStart)}).`);
       const res = await pairNow(gameServerId, mod, clock, ctx);
-      if (res.state.cancelled) {
+      if (!res.changed && !res.state.pairs && !res.state.cancelled) {
+        await player.pm('A draw is already running. Check again in a minute.');
+      } else if (res.state.cancelled) {
         await player.pm(`Not enough players signed up (need ${Math.max(2, Number(config.minParticipants) || 3)}). Secret Santa is cancelled.`);
       } else {
         await player.pm(`Drew ${res.state.pairs.length} Secret Santa pairs.`);
@@ -264,8 +277,12 @@ async function main() {
       requireManage(pog);
       if (!state.pairs) throw new TakaroUserError('The names are not drawn yet.');
       if (state.revealedAt) throw new TakaroUserError('Secret Santa is already revealed.');
-      await revealNow(gameServerId, mod, clock, ctx);
-      await player.pm('Secret Santa revealed and gifts paid out.');
+      const res = await revealNow(gameServerId, mod, clock, ctx);
+      if (res.state.revealedAt) {
+        await player.pm(res.unpaid ? `Secret Santa revealed. ${res.unpaid} gift(s) could not be paid; held gifts went back to their Santa.` : 'Secret Santa revealed and gifts paid out.');
+      } else {
+        await player.pm('The reveal is still running or some payouts failed. It retries automatically every 10 minutes.');
+      }
       return;
     }
     case 'reset': {
