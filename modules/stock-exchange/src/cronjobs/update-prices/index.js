@@ -1,17 +1,24 @@
 import { data } from '@takaro/helpers';
 import {
-  readConfig, getMarketRow, parseMarket, saveVar, takeSignals, countOnline, signalDelta, nextPrice, currentPrice,
+  acquireRunLock, readConfig, getMarketRow, parseMarket, saveVar, takeSignals, countOnline, signalDelta, nextPrice, currentPrice,
   broadcast, getServerTexts, formatAmount, formatPct, DRIVER_TEXT, MARKET_KEY,
 } from './stx-helpers.js';
 
 const AVG_WEIGHT = 0.3;
+const RUN_LOCK_MS = 2 * 60 * 1000;
 
 async function main() {
   const { gameServerId, module: mod } = data;
   const moduleId = mod.moduleId;
   const cfg = readConfig(mod.userConfig);
   const { economyEnabled } = await getServerTexts(gameServerId);
+  if (!(await acquireRunLock(gameServerId, moduleId, 'prices', RUN_LOCK_MS))) {
+    console.log('stock-exchange: a price update is already running, skipped');
+    return;
+  }
   if (!economyEnabled) {
+    // Drain the counters, so turning the economy back on does not start with one huge spike.
+    await takeSignals(gameServerId, moduleId);
     console.log('stock-exchange: economy disabled, prices not updated');
     return;
   }

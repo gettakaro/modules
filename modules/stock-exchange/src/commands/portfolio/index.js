@@ -26,7 +26,7 @@ async function main() {
   const now = Date.now();
   for (const id of ids) {
     const h = portfolio.holdings[id];
-    const stock = findStock(id, cfg, market);
+    const stock = findStock(id, cfg, market, h);
     const price = stock ? stock.price : 0;
     const value = price * h.shares;
     totalValue += value;

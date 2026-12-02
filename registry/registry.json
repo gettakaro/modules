@@ -705,10 +705,11 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "7c4f164f625b453c81d29fb32d70dd151eab098b74311d5dcf5f9015ec6a7788",
+          "sha256": "6fbc155ea3b8644795a9f55e3cf41f2b7fcae1af69039dc19c4cfe49557bd826",
           "requiredCapabilities": [
             "chat.send"
-          ]
+          ],
+          "minTakaroVersion": "2.7.0"
         }
       ]
     },

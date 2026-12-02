@@ -23,7 +23,7 @@ async function main() {
   for (const p of portfolios) {
     let v = 0;
     for (const [id, h] of Object.entries(p.holdings)) {
-      const stock = findStock(id, cfg, market);
+      const stock = findStock(id, cfg, market, h);
       shares += h.shares;
       v += (stock ? stock.price : 0) * h.shares;
     }

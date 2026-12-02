@@ -1,6 +1,6 @@
 import { data, takaro, TakaroUserError } from '@takaro/helpers';
 import {
-  readConfig, getMarketRow, parseMarket, findStock, getPortfolioRow, parsePortfolio, saveVar, feeFor, maxSharesFor,
+  blendHoldSince, readConfig, getMarketRow, parseMarket, findStock, getPortfolioRow, parsePortfolio, saveVar, feeFor, maxSharesFor,
   parseShares, withTradeLock, formatAmount, formatMinutes, requireEconomy, PORTFOLIO_KEY,
 } from './stx-helpers.js';
 
@@ -50,7 +50,7 @@ async function main() {
     portfolio.holdings[stock.id] = {
       shares: held + shares,
       cost: (prev ? prev.cost : 0) + total,
-      holdSince: prev && prev.holdSince ? prev.holdSince : now,
+      holdSince: prev ? blendHoldSince(prev.holdSince, held, shares, Date.parse(now)) : now,
       lastBuyAt: now,
     };
     portfolio.feesPaid += fee;
@@ -59,11 +59,17 @@ async function main() {
     try {
       await saveVar(row, { gameServerId, moduleId, playerId: pog.playerId }, PORTFOLIO_KEY, portfolio);
     } catch (err) {
-      console.error(`stock-exchange: saving buy failed, refunding: ${err}`);
-      await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, pog.playerId, {
-        currency: total,
-        reason: 'Stock buy refund',
-      });
+      const trade = `player ${pog.playerId} buy ${shares} ${stock.id} paid ${total}`;
+      console.error(`stock-exchange: saving buy failed, refunding (${trade}): ${err}`);
+      try {
+        await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, pog.playerId, {
+          currency: total,
+          reason: 'Stock buy refund',
+        });
+      } catch (refundErr) {
+        console.error(`stock-exchange: REFUND FAILED, fix by hand (${trade}): ${refundErr}`);
+        throw new TakaroUserError(`The market could not save your trade or refund ${formatAmount(total)} ${currency}. Please tell an admin.`);
+      }
       throw new TakaroUserError('The market could not save your trade. Your currency was returned.');
     }
 

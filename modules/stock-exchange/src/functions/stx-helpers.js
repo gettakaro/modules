@@ -4,6 +4,7 @@ export const MARKET_KEY = 'stx_market';
 export const DIVIDENDS_KEY = 'stx_dividends';
 export const PORTFOLIO_KEY = 'stx_portfolio';
 export const LOCK_KEY = 'stx_lock';
+const RUN_LOCK_PREFIX = 'stx_run_lock_';
 export const SIGNAL_KEYS = { kills: 'stx_sig_kills', deaths: 'stx_sig_deaths', travel: 'stx_sig_travel' };
 export const DRIVER_TEXT = {
   kills: 'monster kills',
@@ -66,6 +67,7 @@ export function readConfig(userConfig) {
     dividendPayoutPercent: Math.min(100, Math.max(0, num(c.dividendPayoutPercent ?? 50, 50))),
     holdStreakDays: Math.max(0, num(c.holdStreakDays ?? 7, 7)),
     holdBonusPercent: Math.max(0, num(c.holdBonusPercent ?? 25, 25)),
+    dividendMinHoldHours: Math.max(0, num(c.dividendMinHoldHours ?? 24, 24)),
     travelCommands: Array.isArray(c.travelCommands)
       ? c.travelCommands.map((w) => String(w).trim().toLowerCase()).filter(Boolean)
       : ['tp', 'teleport', 'warp', 'home'],
@@ -175,8 +177,11 @@ export function lastChangePct(stockId, market) {
   return s ? num(s.changePct, 0) : 0;
 }
 
-/** Finds a stock by ticker (any case). Delisted stocks with a stored price are returned with `delisted: true`. */
-export function findStock(ticker, cfg, market) {
+/**
+ * Finds a stock by ticker (any case). Delisted stocks are returned with `delisted: true` when they have a
+ * stored price, or (pass the player's holding) when the player still holds them.
+ */
+export function findStock(ticker, cfg, market, holding = null) {
   const id = String(ticker ?? '').trim().toUpperCase();
   if (!id || id === 'NONE') return null;
   const listed = cfg.stocks.find((s) => s.id === id);
@@ -184,6 +189,10 @@ export function findStock(ticker, cfg, market) {
   const stored = market.stocks[id];
   if (stored && Number(stored.price) > 0) {
     return { id, name: stored.name ?? id, driver: 'random', price: Math.round(Number(stored.price)), delisted: true };
+  }
+  // Removed before its first price update: no stored price yet, so it sells at what the player paid.
+  if (holding && holding.shares > 0 && holding.cost > 0) {
+    return { id, name: id, driver: 'random', price: Math.max(1, Math.floor(holding.cost / holding.shares)), delisted: true };
   }
   return null;
 }
@@ -213,28 +222,59 @@ export function signalDelta(value, avg) {
 
 // ---------- signal counters (written by hooks, read + reset by the cron) ----------
 
+/** One more event for a signal. Atomic: a burst of parallel hooks never loses a count. */
 export async function bumpSignal(gameServerId, moduleId, signal) {
-  const key = SIGNAL_KEYS[signal];
-  const filters = { key: [key], gameServerId: [gameServerId], moduleId: [moduleId] };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const row = await findVar(filters);
-    try {
-      const count = row ? Math.floor(num(parseJson(row.value, {}).count, 0)) : 0;
-      await saveVar(row, { gameServerId, moduleId }, key, { count: count + 1 });
-      return;
-    } catch (err) {
-      if (!isConflict(err) || attempt === 1) throw err;
-    }
-  }
+  await takaro.variable.variableControllerIncrement({ key: SIGNAL_KEYS[signal], amount: 1, gameServerId, moduleId });
 }
 
-/** Reads every counter and sets it back to 0. A hook that lands in between may lose one count; it is only a signal. */
+/** Reads every counter and takes exactly that much off again, so hooks that land in between are kept. */
 export async function takeSignals(gameServerId, moduleId) {
   const out = {};
   for (const [signal, key] of Object.entries(SIGNAL_KEYS)) {
     const row = await findVar({ key: [key], gameServerId: [gameServerId], moduleId: [moduleId] });
-    out[signal] = row ? Math.max(0, Math.floor(num(parseJson(row.value, {}).count, 0))) : 0;
-    if (row && out[signal] > 0) await saveVar(row, null, key, { count: 0 });
+    const count = row ? Math.max(0, Math.floor(num(row.value, 0))) : 0;
+    out[signal] = count;
+    if (count > 0) {
+      await takaro.variable.variableControllerIncrement({ key, amount: -count, gameServerId, moduleId });
+    }
+  }
+  return out;
+}
+
+/**
+ * True for exactly one of several concurrent cron runs: the increment is atomic, so only one sees 1.
+ * The lock is never released; it expires after ttlMs.
+ */
+export async function acquireRunLock(gameServerId, moduleId, name, ttlMs) {
+  const res = await takaro.variable.variableControllerIncrement({
+    key: RUN_LOCK_PREFIX + name,
+    amount: 1,
+    expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+    gameServerId,
+    moduleId,
+  });
+  return Number(res.data.data.value) === 1;
+}
+
+/** Hold start after a top-up: the share-weighted mean of the old start and now, so new shares do not inherit old time. */
+export function blendHoldSince(prevSince, prevShares, addedShares, nowMs) {
+  const prev = Date.parse(prevSince);
+  if (!Number.isFinite(prev) || prevShares <= 0) return new Date(nowMs).toISOString();
+  const t = (prev * prevShares + nowMs * addedShares) / (prevShares + addedShares);
+  return new Date(Math.round(t)).toISOString();
+}
+
+/** gameId of every online player, by playerId. One search instead of one lookup per player. */
+export async function onlineGameIds(gameServerId) {
+  const out = new Map();
+  for (let page = 0; page < 100; page++) {
+    const res = await takaro.playerOnGameserver.playerOnGameServerControllerSearch({
+      filters: { gameServerId: [gameServerId], online: [true] },
+      page,
+      limit: PAGE_SIZE,
+    });
+    for (const pog of res.data.data) if (pog.gameId) out.set(pog.playerId, pog.gameId);
+    if (res.data.data.length < PAGE_SIZE) break;
   }
   return out;
 }

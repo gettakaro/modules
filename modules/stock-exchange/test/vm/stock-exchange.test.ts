@@ -405,9 +405,9 @@ const tests = [
       expect(tp.success, JSON.stringify(tp.logs)).to.be.true;
       await this.runHook('on-command-executed', { eventData: { command: { name: 'buy', trigger: 'buy' } } });
       await this.runHook('on-command-executed', { eventData: { command: { name: 'home', trigger: 'home' }, result: { success: false } } });
-      expect(readVar(this, 'stx_sig_kills').count).to.equal(2);
-      expect(readVar(this, 'stx_sig_deaths').count).to.equal(1);
-      expect(readVar(this, 'stx_sig_travel').count).to.equal(1);
+      expect(readVar(this, 'stx_sig_kills')).to.equal(2);
+      expect(readVar(this, 'stx_sig_deaths')).to.equal(1);
+      expect(readVar(this, 'stx_sig_travel')).to.equal(1);
     },
   }),
 
@@ -463,8 +463,8 @@ const tests = [
     },
     setup: function () {
       seedMarket(this, { DEF: 100, MED: 100 }, { avg: { kills: 10, deaths: 4, travel: 0, players: 1 } });
-      seedVar(this, 'stx_sig_kills', { count: 30 });
-      seedVar(this, 'stx_sig_deaths', { count: 4 });
+      seedVar(this, 'stx_sig_kills', 30);
+      seedVar(this, 'stx_sig_deaths', 4);
     },
     test: async function () {
       const r = await this.runCronJob('update-prices');
@@ -475,7 +475,7 @@ const tests = [
       expect(m.stocks.MED.price).to.equal(100);
       expect(m.last.kills).to.equal(30);
       expect(m.avg.kills).to.equal(16);
-      expect(readVar(this, 'stx_sig_kills').count).to.equal(0);
+      expect(readVar(this, 'stx_sig_kills')).to.equal(0);
       expect(this.messages.map((x) => x.message)).to.deep.equal([
         'Market news: Defense Corp (DEF) up 10% to 110 after more monster kills than usual.',
       ]);
@@ -536,7 +536,13 @@ const tests = [
       expect(ledger.runs).to.equal(1);
       expect(this.messages.at(-1)!.message).to.equal('Stock dividends paid: 99 test coin to 2 shareholders.');
 
-      // Second run only pays from what is left: pool 101 -> 50
+      // A second run while the run lock lives pays nothing.
+      await this.runCronJob('pay-dividends');
+      expect(readVar(this, 'stx_dividends').paid).to.equal(99);
+
+      // Once the lock is gone it only pays from what is left: pool 101 -> 50
+      const lock = this.variables.all.find((row) => row.key === 'stx_run_lock_dividends')!;
+      this.variables.delete(lock.id, NOW);
       await this.runCronJob('pay-dividends');
       expect(readVar(this, 'stx_dividends').paid).to.equal(99 + 49);
     },
@@ -594,6 +600,150 @@ const tests = [
         'Top holders: Alice 1,000, Bob 300.',
         'Last update #7: kills 12, deaths 1, travel 3, online 5.',
       ]);
+    },
+  }),
+
+  // ---------------- review fixes: races and exploits ----------------
+  createModuleTest({
+    name: 'two pay-dividends runs at once pay the pool only once',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 0,
+    now: NOW,
+    userConfig: { ...ONE_STOCK, dividendPayoutPercent: 50, holdStreakDays: 0 },
+    permissions: [],
+    setup: function () {
+      seedMarket(this, { DEF: 100 });
+      seedVar(this, 'stx_portfolio', { feesPaid: 200, holdings: { DEF: { shares: 10, cost: 1000, holdSince: ago(10 * DAY) } } }, this.pog.playerId);
+    },
+    test: async function () {
+      const results = await Promise.all([this.runCronJob('pay-dividends'), this.runCronJob('pay-dividends')]);
+      expect(results.every((r) => r.success), JSON.stringify(results.map((r) => r.logs))).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
+      expect(readVar(this, 'stx_dividends').paid).to.equal(100);
+    },
+  }),
+
+  createModuleTest({
+    name: 'pay-dividends skips shares bought less than dividendMinHoldHours ago',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 0,
+    now: NOW,
+    userConfig: { ...ONE_STOCK, dividendPayoutPercent: 50, holdStreakDays: 0 },
+    permissions: [],
+    otherPlayers: [{ name: 'Bob' }],
+    setup: function () {
+      seedMarket(this, { DEF: 100 });
+      seedVar(this, 'stx_portfolio', { feesPaid: 200, holdings: { DEF: { shares: 10, cost: 1000, holdSince: ago(2 * DAY) } } }, this.pog.playerId);
+      seedVar(this, 'stx_portfolio', { feesPaid: 0, holdings: { DEF: { shares: 100, cost: 10000, holdSince: ago(HOUR) } } }, this.otherPlayers[0].pog.playerId);
+    },
+    test: async function () {
+      const r = await this.runCronJob('pay-dividends');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
+      expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a failed dividend payment goes back into the pool',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 0,
+    now: NOW,
+    userConfig: { ...ONE_STOCK, dividendPayoutPercent: 50, holdStreakDays: 0 },
+    permissions: [],
+    otherPlayers: [{ name: 'Bob' }],
+    setup: function () {
+      seedMarket(this, { DEF: 100 });
+      seedVar(this, 'stx_portfolio', { feesPaid: 200, holdings: { DEF: { shares: 10, cost: 1000, holdSince: ago(2 * DAY) } } }, this.pog.playerId);
+      seedVar(this, 'stx_portfolio', { feesPaid: 0, holdings: { DEF: { shares: 10, cost: 1000, holdSince: ago(2 * DAY) } } }, this.otherPlayers[0].pog.playerId);
+    },
+    test: async function () {
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!
+        .withArgs(this.gameServerId, this.otherPlayers[0].pog.playerId)
+        .rejects(new Error('boom'));
+      const r = await this.runCronJob('pay-dividends');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(50);
+      expect(readVar(this, 'stx_dividends').paid).to.equal(50);
+      expect(this.messages.at(-1)!.message).to.equal('Stock dividends paid: 50 test coin to 1 shareholders.');
+    },
+  }),
+
+  createModuleTest({
+    name: 'buying more shares moves the hold start forward by share weight',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 100000,
+    now: NOW,
+    userConfig: { ...ONE_STOCK, feePercent: 0, minFee: 0 },
+    setup: function () {
+      seedMarket(this, { DEF: 100 });
+      seedVar(this, 'stx_portfolio', { holdings: { DEF: { shares: 1, cost: 100, holdSince: ago(10 * DAY), lastBuyAt: ago(10 * DAY) } } }, this.pog.playerId);
+    },
+    test: async function () {
+      const r = await this.runCommand('buy', { ticker: 'DEF', amount: '9' });
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      // (10 days * 1 share + 0 * 9 shares) / 10 shares = 1 day
+      expect(portfolioOf(this, this.pog.playerId).holdings.DEF.holdSince).to.equal(ago(DAY));
+    },
+  }),
+
+  createModuleTest({
+    name: 'travel counts exact command names only (sethome, tplist do not count)',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: [],
+    test: async function () {
+      await this.runHook('on-command-executed', { eventData: { command: { name: 'sethome', trigger: 'sethome' } } });
+      await this.runHook('on-command-executed', { eventData: { command: { name: 'tplist', trigger: 'tplist' } } });
+      expect(readVar(this, 'stx_sig_travel')).to.equal(null);
+      await this.runHook('on-command-executed', { eventData: { command: { name: 'warp', trigger: 'warp' } } });
+      expect(readVar(this, 'stx_sig_travel')).to.equal(1);
+    },
+  }),
+
+  createModuleTest({
+    name: 'parallel kill hooks never lose a count',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: [],
+    test: async function () {
+      await Promise.all(Array.from({ length: 10 }, () => this.runHook('on-entity-killed', { eventData: { entity: 'zombie' } })));
+      expect(readVar(this, 'stx_sig_kills')).to.equal(10);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a stock removed before its first price update can still be sold at the buy price',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 0,
+    now: NOW,
+    userConfig: { stocks: [{ id: 'DEF', name: 'Defense Corp', driver: 'kills', basePrice: 100 }], feePercent: 0, minFee: 0, sellLockMinutes: 0 },
+    setup: function () {
+      seedVar(this, 'stx_portfolio', { holdings: { GOLD: { shares: 5, cost: 750, holdSince: ago(HOUR), lastBuyAt: ago(HOUR) } } }, this.pog.playerId);
+    },
+    test: async function () {
+      const r = await this.runCommand('sell', { ticker: 'gold', amount: 'all' });
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(750);
+    },
+  }),
+
+  createModuleTest({
+    name: 'update-prices with the economy off drains the counters',
+    module: MODULE,
+    settings: { economyEnabled: 'false' },
+    setup: function () {
+      seedVar(this, 'stx_sig_kills', 500);
+    },
+    test: async function () {
+      const r = await this.runCronJob('update-prices');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(readVar(this, 'stx_sig_kills')).to.equal(0);
     },
   }),
 ];

@@ -12,14 +12,16 @@ async function main() {
   const usage = `Usage: ${prefix}sell <ticker> <shares|all>. See ${prefix}portfolio for what you hold.`;
 
   const market = parseMarket(await getMarketRow(gameServerId, moduleId));
-  const stock = findStock(args.ticker, cfg, market);
   const wanted = parseShares(args.amount);
-  if (!stock || wanted === null) throw new TakaroUserError(usage);
+  const ticker = String(args.ticker ?? '').trim().toUpperCase();
+  if (!ticker || ticker === 'NONE' || wanted === null) throw new TakaroUserError(usage);
 
   await withTradeLock(gameServerId, moduleId, pog.playerId, async () => {
     const row = await getPortfolioRow(gameServerId, moduleId, pog.playerId);
     const portfolio = parsePortfolio(row);
     const before = JSON.parse(JSON.stringify(portfolio));
+    const stock = findStock(ticker, cfg, market, portfolio.holdings[ticker]);
+    if (!stock) throw new TakaroUserError(usage);
     const h = portfolio.holdings[stock.id];
     if (!h) throw new TakaroUserError(`You have no ${stock.id} shares.`);
     const shares = wanted === 'all' ? h.shares : wanted;
@@ -56,8 +58,14 @@ async function main() {
           reason: `Stock sell ${shares} ${stock.id}`,
         });
       } catch (err) {
-        console.error(`stock-exchange: payout failed, restoring shares: ${err}`);
-        await saveVar({ id: rowId }, scope, PORTFOLIO_KEY, before);
+        const trade = `player ${pog.playerId} sell ${shares} ${stock.id} payout ${payout}`;
+        console.error(`stock-exchange: payout failed, restoring shares (${trade}): ${err}`);
+        try {
+          await saveVar({ id: rowId }, scope, PORTFOLIO_KEY, before);
+        } catch (restoreErr) {
+          console.error(`stock-exchange: RESTORE FAILED, fix by hand (${trade}): ${restoreErr}`);
+          throw new TakaroUserError('The market could not pay you or give your shares back. Please tell an admin.');
+        }
         throw new TakaroUserError('The market could not pay you right now. Your shares were not sold.');
       }
     }

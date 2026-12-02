@@ -1,7 +1,7 @@
 {
   "name": "stock-exchange",
   "author": "Takaro",
-  "description": "A stock market that cannot print money. Some stocks move with real server activity (monster kills, player deaths, players online, teleports), others move at random. Prices are pulled back to a base price, stay between a floor and a ceiling and move at most a set percent per update. Every trade pays a fee into a pool that is paid back as dividends to shareholders, with a bonus for long holders. Sell lock after buying, max shares per player, news only after a move.",
+  "description": "A stock market with no free money exploits. Some stocks move with real server activity (monster kills, player deaths, players online, teleports), others move at random. Prices are pulled back to a base price, stay between a floor and a ceiling and move at most a set percent per update. Every trade pays a fee into a pool that is paid back as dividends to long-term shareholders. Sell lock after buying, max shares per player, news only after a move. Traders who read the market well can still make a profit.",
   "summary": "Stock market tied to server activity, with fees, dividends from the fee pool, sell lock and safe price limits.",
   "version": "1.0.0",
   "supportedGames": [
@@ -214,6 +214,14 @@
         "description": "Share of the fee pool paid to shareholders on each dividend run. The rest stays in the pool.",
         "maximum": 100
       },
+      "dividendMinHoldHours": {
+        "type": "number",
+        "title": "Min hold for dividends (hours)",
+        "default": 24,
+        "minimum": 0,
+        "description": "Shares held for less than this get no dividend, so nobody can buy in just before the payout. Shares bought on top of a holding make it younger. 0 = off.",
+        "maximum": 720
+      },
       "holdStreakDays": {
         "type": "number",
         "title": "Hold streak (days)",
@@ -242,7 +250,7 @@
           "warp",
           "home"
         ],
-        "description": "A command counts as travel for travel stocks when its name or trigger contains one of these words. Empty = every command counts."
+        "description": "A command counts as travel for travel stocks when its name or trigger is exactly one of these words. Empty = travel stocks only move at random."
       },
       "historyLength": {
         "type": "integer",
@@ -392,5 +400,6 @@
     "stx-helpers": {
       "function": "src/functions/stx-helpers.js"
     }
-  }
+  },
+  "minTakaroVersion": "2.7.0"
 }

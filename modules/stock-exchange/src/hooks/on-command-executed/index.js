@@ -9,7 +9,8 @@ async function main() {
   const cfg = readConfig(mod.userConfig);
   const name = String(command.name || '').toLowerCase();
   const trigger = String(command.trigger || '').toLowerCase();
-  const isTravel = cfg.travelCommands.length === 0 || cfg.travelCommands.some((w) => name.includes(w) || trigger.includes(w));
+  // Exact names only: a substring match would count cheap commands like sethome or tplist and let one player pump TRVL.
+  const isTravel = cfg.travelCommands.some((w) => name === w || trigger === w);
   if (!isTravel) return;
   await bumpSignal(gameServerId, mod.moduleId, 'travel');
 }
