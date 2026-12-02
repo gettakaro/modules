@@ -11,8 +11,11 @@ import {
   freshPog,
   playerName,
   isImmune,
-  addCurrency,
-  deductCurrency,
+  transfer,
+  takeGate,
+  releaseGate,
+  ROB_GATE_KEY,
+  VICTIM_GATE_KEY,
   pmTo,
   broadcast,
   findJailInstallation,
@@ -78,64 +81,76 @@ async function main() {
     );
   }
 
-  // Cooldown first, so two quick commands cannot both roll.
-  robber.state.robReadyAt = new Date(now + cfg.robCooldownMinutes * 60000).toISOString();
-  robber.state.robs += 1;
-  await saveState(pog.playerId, robber);
+  // Atomic gates, not the saved state, stop two robs at once: one per robber (the cooldown) and one per
+  // victim (busy while a rob runs, then the protection window after a successful rob).
+  const cooldownMs = cfg.robCooldownMinutes * 60000;
+  if (cooldownMs > 0 && !(await takeGate(ROB_GATE_KEY, pog.playerId, cooldownMs))) {
+    throw new TakaroUserError('You are still laying low. Your last robbery was just now.');
+  }
+  const protectionMs = cfg.victimProtectionMinutes * 60000;
+  const victimGateMs = Math.max(protectionMs, 60000);
+  if (!(await takeGate(VICTIM_GATE_KEY, target.playerId, victimGateMs))) {
+    if (cooldownMs > 0) await releaseGate(ROB_GATE_KEY, pog.playerId, cooldownMs);
+    throw new TakaroUserError(`${victimName} was robbed recently or is being robbed right now. Try again later.`);
+  }
+  let keepVictimGate = false;
+  try {
+    robber.state.robReadyAt = new Date(now + cooldownMs).toISOString();
+    robber.state.robs += 1;
+    await saveState(pog.playerId, robber);
 
-  if (!chance(cfg.robFailChancePercent)) {
-    const pct = pctMin + Math.random() * (pctMax - pctMin);
-    const wanted = Math.max(1, cap(Math.floor((victimWallet * pct) / 100)));
-    // Re-read the wallet: it may have changed since the checks.
-    const nowWallet = (await freshPog(target.playerId)).currency ?? 0;
-    const loot = Math.min(wanted, nowWallet);
-    if (loot <= 0) {
+    if (!chance(cfg.robFailChancePercent)) {
+      const pct = pctMin + Math.random() * (pctMax - pctMin);
+      const wanted = Math.max(1, cap(Math.floor((victimWallet * pct) / 100)));
+      // Re-read the wallet: it may have changed since the checks.
+      const nowWallet = (await freshPog(target.playerId)).currency ?? 0;
+      const loot = Math.min(wanted, nowWallet);
+      // One transfer call: the victim never loses money that the robber does not get.
+      if (loot <= 0 || !(await transfer(victimPog.id, pog.id, loot))) {
+        await pog.pm(`${victimName} had empty pockets. You got nothing.`);
+        return;
+      }
+      keepVictimGate = protectionMs > 0;
+
+      robber.state.robsWon += 1;
+      robber.state.stolen += loot;
       await saveState(pog.playerId, robber);
-      await pog.pm(`${victimName} had empty pockets. You got nothing.`);
-      return;
-    }
-    await deductCurrency(target.playerId, loot);
-    await addCurrency(pog.playerId, loot);
+      victim.state.timesRobbed += 1;
+      victim.state.lostToRobbers += loot;
+      if (protectionMs > 0) {
+        victim.state.protectedUntil = new Date(now + protectionMs).toISOString();
+      }
+      await saveState(target.playerId, victim);
 
-    robber.state.robsWon += 1;
-    robber.state.stolen += loot;
-    await saveState(pog.playerId, robber);
-    victim.state.timesRobbed += 1;
-    victim.state.lostToRobbers += loot;
-    if (cfg.victimProtectionMinutes > 0) {
-      victim.state.protectedUntil = new Date(now + cfg.victimProtectionMinutes * 60000).toISOString();
-    }
-    await saveState(target.playerId, victim);
+      await pog.pm(`You robbed ${victimName} and got away with ${money(loot, currencyName)}.`);
+      await pmTo(victimPog.gameId, `${player.name} robbed you and took ${money(loot, currencyName)} from your wallet.`);
+      if (cfg.announce) {
+        await broadcast(`${player.name} robbed ${victimName} for ${money(loot, currencyName)}.`);
+      }
+    } else {
+      let paid = Math.min(fine, (await freshPog(pog.playerId)).currency ?? 0);
+      if (paid > 0 && !(await transfer(pog.id, victimPog.id, paid))) paid = 0;
+      robber.state.robFines += paid;
+      await saveState(pog.playerId, robber);
+      victim.state.finesReceived += paid;
+      await saveState(target.playerId, victim);
 
-    await pog.pm(`You robbed ${victimName} and got away with ${money(loot, currencyName)}.`);
-    await pmTo(victimPog.gameId, `${player.name} robbed you and took ${money(loot, currencyName)} from your wallet.`);
-    if (cfg.announce) {
-      await broadcast(`${player.name} robbed ${victimName} for ${money(loot, currencyName)}.`);
-    }
-  } else {
-    const paid = Math.min(fine, (await freshPog(pog.playerId)).currency ?? 0);
-    if (paid > 0) {
-      await deductCurrency(pog.playerId, paid);
-      await addCurrency(target.playerId, paid);
-    }
-    robber.state.robFines += paid;
-    await saveState(pog.playerId, robber);
-    victim.state.finesReceived += paid;
-    await saveState(target.playerId, victim);
-
-    await pog.pm(`${victimName} caught you. You paid ${victimName} a fine of ${money(paid, currencyName)}.`);
-    await pmTo(victimPog.gameId, `${player.name} tried to rob you and got caught. You get ${money(paid, currencyName)} as compensation.`);
-    if (cfg.announce) {
-      await broadcast(`${player.name} got caught trying to rob ${victimName}.`);
-    }
-    if (jail) {
-      const result = await sendToJail(jail, pog, player.name, cfg.robJailMinutes, `Caught robbing ${victimName}`);
-      if (result === 'jailed') {
-        await pog.pm(`The guards take you to jail for ${formatDuration(cfg.robJailMinutes * 60000)}.`);
-      } else {
-        console.log(`rob-and-crime: rob jail skipped (${result})`);
+      await pog.pm(`${victimName} caught you. You paid ${victimName} a fine of ${money(paid, currencyName)}.`);
+      await pmTo(victimPog.gameId, `${player.name} tried to rob you and got caught. You get ${money(paid, currencyName)} as compensation.`);
+      if (cfg.announce) {
+        await broadcast(`${player.name} got caught trying to rob ${victimName}.`);
+      }
+      if (jail) {
+        const result = await sendToJail(jail, pog, player.name, cfg.robJailMinutes, `Caught robbing ${victimName}`);
+        if (result === 'jailed') {
+          await pog.pm(`The guards take you to jail for ${formatDuration(cfg.robJailMinutes * 60000)}.`);
+        } else {
+          console.log(`rob-and-crime: rob jail skipped (${result})`);
+        }
       }
     }
+  } finally {
+    if (!keepVictimGate) await releaseGate(VICTIM_GATE_KEY, target.playerId, victimGateMs);
   }
 }
 

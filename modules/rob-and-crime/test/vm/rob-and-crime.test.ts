@@ -484,6 +484,91 @@ const tests = [
       ]);
     },
   }),
+
+  // ---------------- races (atomic gates) ----------------
+  createModuleTest({
+    name: 'two crimes sent at once pay out only once',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 500,
+    now: NOW,
+    random: [0.9, 0.5, 0, 0.9, 0.5, 0],
+    test: async function () {
+      const results = await Promise.all([this.runCommand('crime'), this.runCommand('crime')]);
+      expect(results.filter((r) => r.success)).to.have.length(1);
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(625);
+    },
+  }),
+
+  createModuleTest({
+    name: 'two robs of one victim sent at once move money only once',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 300,
+    now: NOW,
+    random: [0.9, 0.5, 0.9, 0.5],
+    player: { name: 'Robber' },
+    otherPlayers: [victim()],
+    test: async function () {
+      const v = this.otherPlayers[0];
+      const results = await Promise.all([
+        this.runCommand('rob', { target: v.pog }),
+        this.runCommand('rob', { target: v.pog }),
+      ]);
+      expect(results.filter((r) => r.success)).to.have.length(1);
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(425);
+      expect(this.currency.balanceOf(v.pog.playerId)).to.equal(875);
+    },
+  }),
+
+  createModuleTest({
+    name: 'rob is refused while another robber holds the victim gate',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 300,
+    now: NOW,
+    random: [0.9, 0.5],
+    player: { name: 'Robber' },
+    otherPlayers: [victim()],
+    test: async function () {
+      const v = this.otherPlayers[0];
+      this.variables.insert({
+        key: 'rob_victim_gate',
+        value: '1',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        gameServerId: this.gameServerId,
+        moduleId: this.moduleId,
+        playerId: v.pog.playerId,
+      });
+      const result = await this.runCommand('rob', { target: v.pog });
+      expect(this.userError(result)).to.equal('Victim was robbed recently or is being robbed right now. Try again later.');
+      expect(this.currency.balanceOf(v.pog.playerId)).to.equal(1000);
+      // The robber's cooldown gate was handed back: no cooldown for a rob that never happened.
+      const gate = this.variables.all.find((r) => r.key === 'rob_gate' && r.playerId === this.pog.playerId);
+      expect(Number(gate?.value ?? 0)).to.equal(0);
+      // The refused caller took its own +1 back.
+      const vg = this.variables.all.find((r) => r.key === 'rob_victim_gate' && r.playerId === v.pog.playerId);
+      expect(vg?.value).to.equal('1');
+    },
+  }),
+
+  createModuleTest({
+    name: 'a caught robber opens the victim gate again',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 300,
+    now: NOW,
+    random: [0.1],
+    player: { name: 'Robber' },
+    otherPlayers: [victim()],
+    test: async function () {
+      const v = this.otherPlayers[0];
+      const result = await this.runCommand('rob', { target: v.pog });
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      const vg = this.variables.all.find((r) => r.key === 'rob_victim_gate' && r.playerId === v.pog.playerId);
+      expect(Number(vg?.value ?? 0)).to.equal(0);
+    },
+  }),
 ];
 
 describe('rob-and-crime', () => {

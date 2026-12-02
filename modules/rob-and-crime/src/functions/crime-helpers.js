@@ -1,6 +1,9 @@
 import { takaro, data, checkPermission, TakaroUserError } from '@takaro/helpers';
 
 export const STATE_KEY = 'crime_state';
+export const CRIME_GATE_KEY = 'crime_gate';
+export const ROB_GATE_KEY = 'rob_gate';
+export const VICTIM_GATE_KEY = 'rob_victim_gate';
 export const IMMUNE_PERMISSION = 'ROB_IMMUNE';
 
 // Jail module state we read and write (same keys as the registry `jail` module).
@@ -156,6 +159,59 @@ export function isImmune(pog) {
 export async function addCurrency(playerId, amount) {
   if (amount <= 0) return;
   await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(data.gameServerId, playerId, { currency: amount });
+}
+
+/**
+ * Moves currency from one player to another in one Takaro call: either both sides change or neither.
+ * Takes player-on-gameserver row ids (pog.id), not player ids.
+ * Returns false (and moves nothing) when the sender cannot pay or the call fails.
+ */
+export async function transfer(fromPogId, toPogId, amount) {
+  if (amount <= 0) return false;
+  try {
+    await takaro.playerOnGameserver.playerOnGameServerControllerTransactBetweenPlayers(data.gameServerId, fromPogId, toPogId, {
+      currency: amount,
+    });
+    return true;
+  } catch (err) {
+    console.log(`rob-and-crime: transfer of ${amount} failed: ${err?.message ?? err}`);
+    return false;
+  }
+}
+
+// ---- atomic gates ----------------------------------------------------------------------------
+
+async function bumpGate(key, playerId, amount, ttlMs) {
+  const res = await takaro.variable.variableControllerIncrement({
+    key,
+    amount,
+    expiresAt: new Date(Date.now() + Math.max(ttlMs, 1000)).toISOString(),
+    gameServerId: data.gameServerId,
+    moduleId: data.module.moduleId,
+    playerId,
+  });
+  return Number(res.data.data.value);
+}
+
+/**
+ * True for exactly one of several concurrent callers: the increment is atomic, so only one sees 1.
+ * The gate expires by itself after ttlMs, so it doubles as the cooldown. Reading the state first and
+ * saving a cooldown after is not enough: two commands sent at once both read "no cooldown".
+ * A refused caller takes its own +1 back, so releaseGate by the winner really opens the gate.
+ */
+export async function takeGate(key, playerId, ttlMs) {
+  if ((await bumpGate(key, playerId, 1, ttlMs)) === 1) return true;
+  await releaseGate(key, playerId, ttlMs);
+  return false;
+}
+
+/** Takes one +1 back. Pass the gate's own TTL: every increment sets the expiry. Never throws. */
+export async function releaseGate(key, playerId, ttlMs) {
+  try {
+    await bumpGate(key, playerId, -1, ttlMs);
+  } catch (err) {
+    console.log(`rob-and-crime: could not release ${key}: ${err?.message ?? err}`);
+  }
 }
 
 export async function deductCurrency(playerId, amount) {

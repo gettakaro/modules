@@ -215,5 +215,6 @@
     "crime-helpers": {
       "function": "src/functions/crime-helpers.js"
     }
-  }
+  },
+  "minTakaroVersion": "2.7.0"
 }

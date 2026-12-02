@@ -16,6 +16,8 @@ import {
   findJailInstallation,
   isJailed,
   sendToJail,
+  takeGate,
+  CRIME_GATE_KEY,
 } from './crime-helpers.js';
 
 const DEFAULT_WIN = 'You pulled off a small job and got away with {amount}.';
@@ -47,7 +49,11 @@ async function main() {
     );
   }
 
-  // Cooldown first, so two quick commands cannot both roll.
+  // The atomic gate is the real cooldown: of two commands sent at once only one passes.
+  const cooldownMs = cfg.crimeCooldownMinutes * 60000;
+  if (cooldownMs > 0 && !(await takeGate(CRIME_GATE_KEY, pog.playerId, cooldownMs))) {
+    throw new TakaroUserError('Lie low for a while. Your last crime was just now.');
+  }
   entry.state.crimeReadyAt = new Date(now + cfg.crimeCooldownMinutes * 60000).toISOString();
   entry.state.crimes += 1;
   await saveState(pog.playerId, entry);
