@@ -622,7 +622,7 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "7163c8c9937b756b289e6067b5af64db0ffe4456d006ef194f99af941269969c",
+          "sha256": "8b05d87f8940f0de51f58762b83a9ff5167a221edee006690a39af3ca698049e",
           "requiredCapabilities": [
             "chat.send"
           ]

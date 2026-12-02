@@ -278,7 +278,9 @@ async function main() {
       if (!state.pairs) throw new TakaroUserError('The names are not drawn yet.');
       if (state.revealedAt) throw new TakaroUserError('Secret Santa is already revealed.');
       const res = await revealNow(gameServerId, mod, clock, ctx);
-      if (res.state.revealedAt) {
+      if (res.busy && !res.state.revealedAt) {
+        await player.pm('A reveal is already running. Check again in a minute.');
+      } else if (res.state.revealedAt) {
         await player.pm(res.unpaid ? `Secret Santa revealed. ${res.unpaid} gift(s) could not be paid; held gifts went back to their Santa.` : 'Secret Santa revealed and gifts paid out.');
       } else {
         await player.pm('The reveal is still running or some payouts failed. It retries automatically every 10 minutes.');

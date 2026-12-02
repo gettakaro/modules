@@ -365,7 +365,7 @@ export async function revealNow(gameServerId, mod, clock, ctx) {
   // Only one run gets past the lock, so a cron run and an admin reveal cannot both pay out.
   if (!(await acquireLock(gameServerId, moduleId, clock.season, 'reveal'))) {
     console.log('secret-santa: a reveal is already running, skipped');
-    return { state: (await getState(gameServerId, moduleId, clock.season)).state, changed: false };
+    return { state: (await getState(gameServerId, moduleId, clock.season)).state, changed: false, busy: true };
   }
   const { row, state } = await getState(gameServerId, moduleId, clock.season);
   if (!state.pairs || state.revealedAt) return { state, changed: false };
