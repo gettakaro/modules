@@ -696,6 +696,24 @@
       ]
     },
     {
+      "name": "stock-exchange",
+      "description": "Stock market tied to server activity, with fees, dividends from the fee pool, sell lock and safe price limits.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "6fbc155ea3b8644795a9f55e3cf41f2b7fcae1af69039dc19c4cfe49557bd826",
+          "requiredCapabilities": [
+            "chat.send"
+          ],
+          "minTakaroVersion": "2.7.0"
+        }
+      ]
+    },
+    {
       "name": "teleport-requests",
       "description": "Teleport Requests (/tpa): ask to teleport to an online player (tpa) or ask them to come to you (tpahere). They answer with tpaccept or tpdeny. Requests expire, one open request per player (tpcancel). Optional cooldown, currency cost (charged only after a successful teleport) and height offset. Players can block others with tpblock. Needs a game that supports teleporting players.",
       "latestVersion": "1.0.0",
