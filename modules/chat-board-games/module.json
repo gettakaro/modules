@@ -258,5 +258,6 @@
     "cbg-helpers": {
       "function": "src/functions/cbg-helpers.js"
     }
-  }
+  },
+  "minTakaroVersion": "2.7.0"
 }

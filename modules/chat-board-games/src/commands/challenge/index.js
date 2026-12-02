@@ -10,7 +10,7 @@ import {
   pickByName,
   findGameOf,
   takeStake,
-  addCurrency,
+  payOrOwe,
   createGame,
   pmGameId,
   newBoard,
@@ -89,7 +89,7 @@ async function main() {
   try {
     await createGame(gameServerId, mod.moduleId, row);
   } catch (err) {
-    await addCurrency(gameServerId, player.id, bet);
+    await payOrOwe(gameServerId, mod.moduleId, player.id, bet);
     console.log(`chat-board-games: could not store challenge: ${err}`);
     throw new TakaroUserError('Could not create the challenge. Your stake was refunded. Please try again.');
   }

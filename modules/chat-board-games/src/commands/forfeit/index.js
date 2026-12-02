@@ -1,5 +1,5 @@
 import { data, TakaroUserError } from '@takaro/helpers';
-import { getTexts, findGameOf, claimEnd, finishGame, side } from './cbg-helpers.js';
+import { getTexts, findGameOf, claimEnd, finishGame, side, withGameLock } from './cbg-helpers.js';
 
 async function main() {
   const { player, gameServerId, module: mod } = data;
@@ -7,8 +7,12 @@ async function main() {
 
   const found = await findGameOf(gameServerId, mod.moduleId, player.id);
   if (!found) throw new TakaroUserError('You are not in a game.');
-  const { variable, game } = found;
-  if (!(await claimEnd(variable))) throw new TakaroUserError('That game already ended.');
+  const game = await withGameLock(gameServerId, mod.moduleId, found.game.challengerId, async (fresh) => {
+    if (!fresh || fresh.game.id !== found.game.id || !(await claimEnd(fresh.variable))) {
+      throw new TakaroUserError('That game already ended.');
+    }
+    return fresh.game;
+  });
 
   if (game.status === 'pending') {
     // Withdrawing your own challenge, or refusing one aimed at you: nobody loses, the stake comes back.

@@ -475,4 +475,92 @@ describe('chat-board-games', () => {
       await fails(this, me(this), 'challenge', '/challenge Bob ttt 5', 'Bets are turned off on this server. Play without a bet.');
     },
   }).run();
+
+  // ---------------- races and failed payouts (game lock, owed ledger) ----------------
+  createModuleTest({
+    ...base,
+    name: 'accept racing the expiry cron: no stake is ever lost',
+    setup: function () {
+      seedGame(this, { status: 'pending', bet: 100, createdAt: minutesAgo(5) });
+      this.currency.deduct(this.player.id, 100);
+    },
+    test: async function () {
+      actAs(this, bob(this));
+      const results = await Promise.all([this.runCommand('accept', {}, { chatMessage: '/accept' }), this.runCronJob('cbg-tick')]);
+      expect(results.some((r) => r.success)).to.be.true;
+      const game = rows(this, 'cbg_game')[0];
+      const held = game ? 2 * 100 : 0;
+      // Money is conserved: what the players lost is exactly what the running game holds.
+      expect(balance(this, me(this)) + balance(this, bob(this)) + held).to.equal(1000);
+    },
+  }).run();
+
+  createModuleTest({
+    ...base,
+    name: 'two forfeits at once pay the pot once',
+    setup: function () {
+      seedGame(this, { bet: 100 });
+      this.currency.deduct(this.player.id, 100);
+      this.currency.deduct(this.otherPlayers[0].player.id, 100);
+    },
+    test: async function () {
+      actAs(this, me(this));
+      await Promise.all([
+        this.runCommand('forfeit', {}, { chatMessage: '/forfeit' }),
+        this.runCommand('forfeit', {}, { chatMessage: '/forfeit' }),
+      ]);
+      expect(balance(this, me(this))).to.equal(400);
+      expect(balance(this, bob(this))).to.equal(600);
+    },
+  }).run();
+
+  createModuleTest({
+    ...base,
+    name: 'a move while the game lock is held is refused and changes nothing',
+    setup: function () {
+      seedGame(this, {});
+      this.variables.insert({
+        key: 'cbg_lock',
+        value: '1',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        gameServerId: this.gameServerId,
+        moduleId: this.moduleId,
+        playerId: this.player.id,
+      });
+    },
+    test: async function () {
+      await fails(this, me(this), 'move', '/move 1', 'That game is busy right now. Send it again in a moment.');
+      expect(JSON.parse(rows(this, 'cbg_game')[0].value).board[0]).to.equal('');
+      expect(rows(this, 'cbg_lock')[0].value).to.equal('1');
+    },
+  }).run();
+
+  createModuleTest({
+    ...base,
+    name: 'a failed prize payment is owed and paid by the next cron tick',
+    setup: function () {
+      seedGame(this, { bet: 100 });
+      this.currency.deduct(this.player.id, 100);
+      this.currency.deduct(this.otherPlayers[0].player.id, 100);
+    },
+    test: async function () {
+      const add = this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!;
+      let down = true;
+      add.withArgs(this.gameServerId, this.otherPlayers[0].player.id).callsFake(async (_gs: string, playerId: string, input: any) => {
+        if (down) throw new Error('boom');
+        this.currency.add(playerId, input.currency);
+        return { data: { data: {} } };
+      });
+      await ok(this, me(this), 'forfeit', '/forfeit');
+      expect(balance(this, bob(this))).to.equal(400);
+      expect(pmsOf(this, bob(this))).to.include('Paying the prize failed. It is retried automatically within a few minutes.');
+      expect(rows(this, 'cbg_owed')[0].value).to.equal('200');
+
+      down = false;
+      const r = await this.runCronJob('cbg-tick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(balance(this, bob(this))).to.equal(600);
+      expect(Number(rows(this, 'cbg_owed')[0].value)).to.equal(0);
+    },
+  }).run();
 });

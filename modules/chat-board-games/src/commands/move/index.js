@@ -18,6 +18,7 @@ import {
   rpsCompare,
   getRpsPick,
   setRpsPick,
+  withGameLock,
 } from './cbg-helpers.js';
 
 async function playRps(game, variable, me, texts) {
@@ -84,40 +85,44 @@ async function main() {
 
   const found = await findGameOf(gameServerId, mod.moduleId, player.id);
   if (!found) throw new TakaroUserError(`You are not in a game. Start one with ${prefix}challenge <player> <game> [bet].`);
-  const { variable, game } = found;
-  if (game.status !== 'active') {
-    throw new TakaroUserError(
-      game.opponentId === player.id ? `Accept the challenge first with ${prefix}accept.` : `Waiting for ${game.opponentName} to accept.`,
-    );
-  }
-  const me = side(game, player.id);
-  if (game.game === 'rps') {
-    await playRps(game, variable, me, texts);
-    return;
-  }
-
-  if (game.turn !== me.mark) throw new TakaroUserError(`It is ${me.other.name}'s turn. You are ${me.mark}.`);
-  const word = chatWords()[0];
-  if (!word) throw new TakaroUserError(`Usage: ${moveHint(game, prefix)}`);
-  const err = applyMove(game, me.mark, word);
-  if (err) throw new TakaroUserError(err);
-
-  const result = boardResult(game);
-  if (result) {
-    if (!(await claimEnd(variable))) throw new TakaroUserError('That game already ended.');
-    if (result === 'draw') {
-      await finishGame(gameServerId, mod, game, { draw: true }, texts);
-    } else {
-      await finishGame(gameServerId, mod, game, { winnerId: playerByMark(game, result).id }, texts);
+  // Under the game lock: two RPS picks at once, or a move racing the turn-timeout cron, act one after the other.
+  await withGameLock(gameServerId, mod.moduleId, found.game.challengerId, async (fresh) => {
+    if (!fresh || fresh.game.id !== found.game.id) throw new TakaroUserError('That game already ended.');
+    const { variable, game } = fresh;
+    if (game.status !== 'active') {
+      throw new TakaroUserError(
+        game.opponentId === player.id ? `Accept the challenge first with ${prefix}accept.` : `Waiting for ${game.opponentName} to accept.`,
+      );
     }
-    return;
-  }
+    const me = side(game, player.id);
+    if (game.game === 'rps') {
+      await playRps(game, variable, me, texts);
+      return;
+    }
 
-  game.turn = me.mark === 'X' ? 'O' : 'X';
-  game.lastMoveAt = new Date().toISOString();
-  if (!(await saveGame(variable, game))) throw new TakaroUserError('That game already ended.');
-  await pmGameId(gameServerId, me.other.gameId, `${player.name} played ${game.lastMove}.`);
-  await announceTurn(gameServerId, game, prefix);
+    if (game.turn !== me.mark) throw new TakaroUserError(`It is ${me.other.name}'s turn. You are ${me.mark}.`);
+    const word = chatWords()[0];
+    if (!word) throw new TakaroUserError(`Usage: ${moveHint(game, prefix)}`);
+    const err = applyMove(game, me.mark, word);
+    if (err) throw new TakaroUserError(err);
+
+    const result = boardResult(game);
+    if (result) {
+      if (!(await claimEnd(variable))) throw new TakaroUserError('That game already ended.');
+      if (result === 'draw') {
+        await finishGame(gameServerId, mod, game, { draw: true }, texts);
+      } else {
+        await finishGame(gameServerId, mod, game, { winnerId: playerByMark(game, result).id }, texts);
+      }
+      return;
+    }
+
+    game.turn = me.mark === 'X' ? 'O' : 'X';
+    game.lastMoveAt = new Date().toISOString();
+    if (!(await saveGame(variable, game))) throw new TakaroUserError('That game already ended.');
+    await pmGameId(gameServerId, me.other.gameId, `${player.name} played ${game.lastMove}.`);
+    await announceTurn(gameServerId, game, prefix);
+  });
 }
 
 await main();

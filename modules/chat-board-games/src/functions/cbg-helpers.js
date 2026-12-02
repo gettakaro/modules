@@ -9,6 +9,11 @@ export const RPS_KEY = 'cbg_rps';
 // The cron job never writes the game row (a move could be lost). It remembers reminders here.
 export const REMIND_KEY = 'cbg_remind';
 export const STATS_KEY = 'cbg_stats';
+// Atomic per-game lock (scoped to the challenger, like the game row): every change to a game runs under it.
+export const LOCK_KEY = 'cbg_lock';
+const LOCK_MS = 60000;
+// Payouts that failed, per player. The cron job retries them.
+export const OWED_KEY = 'cbg_owed';
 
 const PAGE_SIZE = 100;
 
@@ -144,6 +149,72 @@ export async function addCurrency(gameServerId, playerId, amount) {
   } catch (err) {
     console.log(`chat-board-games: could not pay ${amount} to ${playerId}: ${err}`);
     return false;
+  }
+}
+
+async function bump(key, gameServerId, moduleId, playerId, amount, ttlMs) {
+  const body = { key, amount, gameServerId, moduleId, playerId };
+  if (ttlMs) body.expiresAt = new Date(Date.now() + ttlMs).toISOString();
+  const res = await takaro.variable.variableControllerIncrement(body);
+  return Number(res.data.data.value);
+}
+
+/**
+ * Pays a player. When the call fails the amount is booked as owed and the cron job pays it later,
+ * so a refund or prize is never silently lost. Returns true when paid now.
+ */
+export async function payOrOwe(gameServerId, moduleId, playerId, amount) {
+  if (!(amount > 0)) return true;
+  if (await addCurrency(gameServerId, playerId, amount)) return true;
+  try {
+    await bump(OWED_KEY, gameServerId, moduleId, playerId, amount);
+    console.error(`chat-board-games: ${amount} owed to ${playerId}, the cron job retries it`);
+  } catch (err) {
+    console.error(`chat-board-games: LOST ${amount} for ${playerId}, fix by hand: ${err}`);
+  }
+  return false;
+}
+
+/** Retries owed payouts. Takes the amount off first: a second run at the same time sees a negative value and backs off. */
+export async function settleOwed(gameServerId, moduleId) {
+  const rows = await searchAll(gameServerId, moduleId, OWED_KEY);
+  for (const row of rows) {
+    const amount = Math.floor(Number(row.value) || 0);
+    if (amount <= 0 || !row.playerId) continue;
+    const left = await bump(OWED_KEY, gameServerId, moduleId, row.playerId, -amount);
+    if (left < 0) {
+      await bump(OWED_KEY, gameServerId, moduleId, row.playerId, amount);
+      continue;
+    }
+    if (!(await addCurrency(gameServerId, row.playerId, amount))) {
+      await bump(OWED_KEY, gameServerId, moduleId, row.playerId, amount);
+    }
+  }
+}
+
+/**
+ * Runs fn(found) while holding the game's lock. found = { variable, game } read again inside the lock,
+ * or null when the game row is gone. Two commands on one game (accept vs expiry, two RPS picks, forfeit
+ * vs a winning move) can no longer both act on the same old copy. When busy: a user error, or null
+ * with { quiet: true } (the cron job just tries again next minute).
+ */
+export async function withGameLock(gameServerId, moduleId, challengerId, fn, { quiet = false } = {}) {
+  if ((await bump(LOCK_KEY, gameServerId, moduleId, challengerId, 1, LOCK_MS)) !== 1) {
+    await bump(LOCK_KEY, gameServerId, moduleId, challengerId, -1, LOCK_MS);
+    if (quiet) return null;
+    throw new TakaroUserError('That game is busy right now. Send it again in a moment.');
+  }
+  try {
+    const rows = await searchAll(gameServerId, moduleId, GAME_KEY, challengerId);
+    const variable = rows[0];
+    const game = variable ? parseJson(variable.value) : null;
+    return await fn(game ? { variable, game } : null);
+  } finally {
+    try {
+      await bump(LOCK_KEY, gameServerId, moduleId, challengerId, -1, LOCK_MS);
+    } catch (err) {
+      console.log(`chat-board-games: could not release the game lock: ${err}`);
+    }
   }
 }
 
@@ -481,8 +552,8 @@ export async function finishGame(gameServerId, mod, game, outcome, texts) {
 
   if (outcome.refund) {
     // outcome.messages: { challenger, opponent } texts; a player who staked gets the refund note.
-    await addCurrency(gameServerId, game.challengerId, bet);
-    if (accepted) await addCurrency(gameServerId, game.opponentId, bet);
+    await payOrOwe(gameServerId, mod.moduleId, game.challengerId, bet);
+    if (accepted) await payOrOwe(gameServerId, mod.moduleId, game.opponentId, bet);
     const refundText = bet > 0 ? ` Your ${bet} ${currency} stake was refunded.` : '';
     const msgs = outcome.messages ?? {};
     if (msgs.challenger) await pmGameId(gameServerId, game.challengerGameId, `${msgs.challenger}${refundText}`);
@@ -492,8 +563,8 @@ export async function finishGame(gameServerId, mod, game, outcome, texts) {
   }
 
   if (outcome.draw) {
-    await addCurrency(gameServerId, game.challengerId, bet);
-    await addCurrency(gameServerId, game.opponentId, bet);
+    await payOrOwe(gameServerId, mod.moduleId, game.challengerId, bet);
+    await payOrOwe(gameServerId, mod.moduleId, game.opponentId, bet);
     const refundText = bet > 0 ? ` Stakes refunded (${bet} ${currency} each).` : '';
     for (const p of players) {
       if (game.board) await sendBoard(gameServerId, game, p.gameId, null);
@@ -510,7 +581,7 @@ export async function finishGame(gameServerId, mod, game, outcome, texts) {
   const pot = bet * 2;
   const fee = Math.floor((pot * Math.max(0, Math.min(100, c.houseFeePercent))) / 100);
   const prize = pot - fee;
-  const paid = prize > 0 ? await addCurrency(gameServerId, winner.id, prize) : true;
+  const paid = await payOrOwe(gameServerId, mod.moduleId, winner.id, prize);
   const why = outcome.reason ? ` (${outcome.reason})` : '';
   const prizeText = prize > 0 ? ` and won ${prize} ${currency}` : '';
   const feeText = fee > 0 ? ` (${fee} ${currency} house fee)` : '';
@@ -520,7 +591,7 @@ export async function finishGame(gameServerId, mod, game, outcome, texts) {
   }
   await pmGameId(gameServerId, winner.gameId, `You beat ${loser.name} at ${name}${why}${prizeText}${feeText}!`);
   await pmGameId(gameServerId, loser.gameId, `${winner.name} beat you at ${name}${why}.${bet > 0 ? ` You lost your ${bet} ${currency} stake.` : ''}`);
-  if (!paid) await pmGameId(gameServerId, winner.gameId, 'Paying the prize failed. Please tell an admin.');
+  if (!paid) await pmGameId(gameServerId, winner.gameId, 'Paying the prize failed. It is retried automatically within a few minutes.');
 
   await recordStats(gameServerId, mod.moduleId, winner.id, winner.name, game.game, 'win', prize - bet);
   await recordStats(gameServerId, mod.moduleId, loser.id, loser.name, game.game, 'loss', -bet);
