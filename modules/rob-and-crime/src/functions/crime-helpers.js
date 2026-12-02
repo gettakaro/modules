@@ -133,6 +133,25 @@ export async function saveState(playerId, entry) {
   entry.rowId = res.data.data.id;
 }
 
+/**
+ * Re-reads a player's state, applies `mutate` and writes it back, right away. Commands that run at the
+ * same time (a rob of you during your own crime) then only add their own change instead of writing back
+ * an old copy. A first-time create that loses the unique-row race is retried as an update.
+ */
+export async function updateState(playerId, name, mutate) {
+  for (let attempt = 0; ; attempt++) {
+    const entry = await loadState(playerId, name);
+    mutate(entry.state);
+    try {
+      await saveState(playerId, entry);
+      return entry.state;
+    } catch (err) {
+      const status = err?.response?.status ?? err?.status;
+      if (entry.rowId || attempt > 0 || (status !== 409 && !String(err?.message).includes('409'))) throw err;
+    }
+  }
+}
+
 export function msLeft(iso, now) {
   if (!iso) return 0;
   return Math.max(0, new Date(iso).getTime() - now);
@@ -154,6 +173,21 @@ export async function playerName(playerId, fallback = 'Unknown player') {
 
 export function isImmune(pog) {
   return Boolean(checkPermission(pog, IMMUNE_PERMISSION));
+}
+
+/** Pays a player, trying twice. Never throws: returns false (and logs it for an admin) when both tries fail. */
+export async function payPlayer(playerId, amount, why) {
+  if (amount <= 0) return true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(data.gameServerId, playerId, { currency: amount });
+      return true;
+    } catch (err) {
+      console.error(`rob-and-crime: paying ${amount} to ${playerId} (${why}) failed, try ${attempt + 1}: ${err?.message ?? err}`);
+    }
+  }
+  console.error(`rob-and-crime: NOT PAID, fix by hand: ${amount} to ${playerId} (${why})`);
+  return false;
 }
 
 export async function addCurrency(playerId, amount) {
@@ -181,36 +215,32 @@ export async function transfer(fromPogId, toPogId, amount) {
 
 // ---- atomic gates ----------------------------------------------------------------------------
 
-async function bumpGate(key, playerId, amount, ttlMs) {
+/**
+ * Takes an atomic gate: the increment is atomic, so of several concurrent callers only one sees 1.
+ * Returns the gate row (pass it to releaseGate) or null when someone else holds it. A refused try changes
+ * nothing that matters: an increment never moves the expiry of a live row, so the gate still ends on time.
+ * The gate expires by itself after ttlMs, so it doubles as the cooldown. Reading the state first and
+ * saving a cooldown after is not enough: two commands sent at once both read "no cooldown".
+ */
+export async function takeGate(key, playerId, ttlMs) {
   const res = await takaro.variable.variableControllerIncrement({
     key,
-    amount,
+    amount: 1,
     expiresAt: new Date(Date.now() + Math.max(ttlMs, 1000)).toISOString(),
     gameServerId: data.gameServerId,
     moduleId: data.module.moduleId,
     playerId,
   });
-  return Number(res.data.data.value);
+  return Number(res.data.data.value) === 1 ? res.data.data : null;
 }
 
-/**
- * True for exactly one of several concurrent callers: the increment is atomic, so only one sees 1.
- * The gate expires by itself after ttlMs, so it doubles as the cooldown. Reading the state first and
- * saving a cooldown after is not enough: two commands sent at once both read "no cooldown".
- * A refused caller takes its own +1 back, so releaseGate by the winner really opens the gate.
- */
-export async function takeGate(key, playerId, ttlMs) {
-  if ((await bumpGate(key, playerId, 1, ttlMs)) === 1) return true;
-  await releaseGate(key, playerId, ttlMs);
-  return false;
-}
-
-/** Takes one +1 back. Pass the gate's own TTL: every increment sets the expiry. Never throws. */
-export async function releaseGate(key, playerId, ttlMs) {
+/** Opens a gate again by deleting its row. Never throws: at worst the gate stays shut until it expires. */
+export async function releaseGate(gate) {
+  if (!gate) return;
   try {
-    await bumpGate(key, playerId, -1, ttlMs);
+    await takaro.variable.variableControllerDelete(gate.id);
   } catch (err) {
-    console.log(`rob-and-crime: could not release ${key}: ${err?.message ?? err}`);
+    console.log(`rob-and-crime: could not release gate ${gate.key}: ${err?.message ?? err}`);
   }
 }
 
@@ -246,8 +276,9 @@ export async function findJailInstallation() {
     for (const inst of res.data.data) {
       const name = String(inst.module?.name ?? '');
       if (name !== 'jail' && !/^jail-[0-9a-f]{8}$/.test(name)) continue;
+      // Only the registry jail module: its jail-enforcer cron reads the records we write.
       const crons = inst.version?.cronJobs ?? [];
-      if (crons.length && !crons.some((c) => c.name === 'jail-enforcer')) continue;
+      if (!crons.some((c) => c.name === 'jail-enforcer')) continue;
       return inst;
     }
   } catch (err) {
@@ -308,26 +339,31 @@ export async function sendToJail(jail, pog, name, minutes, reason) {
           : null),
       roleId: null,
     };
-    const roleId = jail.userConfig?.jailedRoleId;
-    if (roleId) {
-      try {
-        await takaro.player.playerControllerAssignRole(pog.playerId, roleId, { gameServerId: data.gameServerId });
-        record.roleId = roleId;
-      } catch (err) {
-        console.log(`rob-and-crime: could not assign jailed role: ${err?.message ?? err}`);
-      }
-    }
-    const value = JSON.stringify(record);
+    // Write the record first: the jail module removes the role it lists on release. A role given before
+    // a failed write would never be removed.
+    const roleId = jail.userConfig?.jailedRoleId ?? null;
+    record.roleId = roleId;
+    let recordId = existingRow ? existingRow.id : null;
     if (existingRow) {
-      await takaro.variable.variableControllerUpdate(existingRow.id, { value });
+      await takaro.variable.variableControllerUpdate(existingRow.id, { value: JSON.stringify(record) });
     } else {
-      await takaro.variable.variableControllerCreate({
+      const created = await takaro.variable.variableControllerCreate({
         key: JAIL_RECORD_KEY,
-        value,
+        value: JSON.stringify(record),
         gameServerId: data.gameServerId,
         moduleId: jail.moduleId,
         playerId: pog.playerId,
       });
+      recordId = created.data.data.id;
+    }
+    if (roleId) {
+      try {
+        await takaro.player.playerControllerAssignRole(pog.playerId, roleId, { gameServerId: data.gameServerId });
+      } catch (err) {
+        console.log(`rob-and-crime: could not assign jailed role: ${err?.message ?? err}`);
+        record.roleId = null;
+        await takaro.variable.variableControllerUpdate(recordId, { value: JSON.stringify(record) });
+      }
     }
     return 'jailed';
   } catch (err) {

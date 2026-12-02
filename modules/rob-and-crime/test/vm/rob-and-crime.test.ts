@@ -40,6 +40,8 @@ async function jailModuleId(t: ModuleTest) {
   return inst.moduleId;
 }
 
+const held = new Date(Date.now() + 60_000).toISOString();
+
 const tests = [
   // ---------------- crime ----------------
   createModuleTest({
@@ -535,7 +537,7 @@ const tests = [
       this.variables.insert({
         key: 'rob_victim_gate',
         value: '1',
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        expiresAt: held,
         gameServerId: this.gameServerId,
         moduleId: this.moduleId,
         playerId: v.pog.playerId,
@@ -546,9 +548,9 @@ const tests = [
       // The robber's cooldown gate was handed back: no cooldown for a rob that never happened.
       const gate = this.variables.all.find((r) => r.key === 'rob_gate' && r.playerId === this.pog.playerId);
       expect(Number(gate?.value ?? 0)).to.equal(0);
-      // The refused caller took its own +1 back.
+      // A refused try never moves the holder's expiry, so protection still ends on time.
       const vg = this.variables.all.find((r) => r.key === 'rob_victim_gate' && r.playerId === v.pog.playerId);
-      expect(vg?.value).to.equal('1');
+      expect(vg?.expiresAt).to.equal(held);
     },
   }),
 
@@ -565,8 +567,42 @@ const tests = [
       const v = this.otherPlayers[0];
       const result = await this.runCommand('rob', { target: v.pog });
       expect(result.success, JSON.stringify(result.logs)).to.be.true;
-      const vg = this.variables.all.find((r) => r.key === 'rob_victim_gate' && r.playerId === v.pog.playerId);
-      expect(Number(vg?.value ?? 0)).to.equal(0);
+      // Released (row deleted): the next robber can try at once.
+      expect(this.variables.all.find((r) => r.key === 'rob_victim_gate' && r.playerId === v.pog.playerId)).to.equal(undefined);
+    },
+  }),
+
+  createModuleTest({
+    name: 'crime holds the max fine during the roll: emptying the wallet meanwhile cannot dodge it',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 100,
+    now: NOW,
+    random: [0.1, 0, 0],
+    test: async function () {
+      // The max fine (100) is taken before the roll, so it is out of the wallet before anything can move it.
+      const deduct = this.client.stubs.playerOnGameserver.playerOnGameServerControllerDeductCurrency!;
+      const result = await this.runCommand('crime');
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      // fail: fine 25 of the held 100, 75 back
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(75);
+      expect(deduct.firstCall.args[2]).to.deep.equal({ currency: 100 });
+    },
+  }),
+
+  createModuleTest({
+    name: 'crime is refused (and the cooldown handed back) when the fine cannot be held',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    currency: 500,
+    now: NOW,
+    random: [0.9, 0.5, 0],
+    test: async function () {
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerDeductCurrency!.rejects(new Error('Not enough currency'));
+      const result = await this.runCommand('crime');
+      expect(this.userError(result)).to.match(/^You need at least 100 test coin/);
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(500);
+      expect(this.variables.all.find((r) => r.key === 'crime_gate')).to.equal(undefined);
     },
   }),
 ];

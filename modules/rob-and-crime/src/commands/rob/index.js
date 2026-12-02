@@ -1,17 +1,17 @@
-import { data, TakaroUserError } from '@takaro/helpers';
+import { data, takaro, TakaroUserError } from '@takaro/helpers';
 import {
   loadContext,
   loadState,
-  saveState,
+  updateState,
   msLeft,
   formatDuration,
   money,
-  randomInt,
   chance,
   freshPog,
   playerName,
   isImmune,
   transfer,
+  payPlayer,
   takeGate,
   releaseGate,
   ROB_GATE_KEY,
@@ -37,7 +37,8 @@ async function main() {
     throw new TakaroUserError('You cannot rob yourself.');
   }
 
-  const jail = cfg.robJailMinutes > 0 ? await findJailInstallation() : null;
+  // Anyone the jail module holds (also when staff jailed them) cannot rob.
+  const jail = await findJailInstallation();
   if (await isJailed(jail, pog.playerId)) {
     throw new TakaroUserError('You are in jail. No robberies until you are released.');
   }
@@ -75,33 +76,51 @@ async function main() {
   const fine = Math.max(cfg.robFineMin, Math.floor((maxLoot * cfg.robFinePercent) / 100));
 
   const robberWallet = (await freshPog(pog.playerId)).currency ?? 0;
-  if (robberWallet < fine) {
-    throw new TakaroUserError(
-      `You need at least ${money(fine, currencyName)} in your wallet to pay the fine if you get caught. You have ${money(robberWallet, currencyName)}.`,
-    );
-  }
+  const tooPoor = (have) =>
+    `You need at least ${money(fine, currencyName)} in your wallet to pay the fine if you get caught. You have ${money(have, currencyName)}.`;
+  if (robberWallet < fine) throw new TakaroUserError(tooPoor(robberWallet));
 
   // Atomic gates, not the saved state, stop two robs at once: one per robber (the cooldown) and one per
   // victim (busy while a rob runs, then the protection window after a successful rob).
   const cooldownMs = cfg.robCooldownMinutes * 60000;
-  if (cooldownMs > 0 && !(await takeGate(ROB_GATE_KEY, pog.playerId, cooldownMs))) {
+  const robberGate = cooldownMs > 0 ? await takeGate(ROB_GATE_KEY, pog.playerId, cooldownMs) : null;
+  if (cooldownMs > 0 && !robberGate) {
     throw new TakaroUserError('You are still laying low. Your last robbery was just now.');
   }
   const protectionMs = cfg.victimProtectionMinutes * 60000;
-  const victimGateMs = Math.max(protectionMs, 60000);
-  if (!(await takeGate(VICTIM_GATE_KEY, target.playerId, victimGateMs))) {
-    if (cooldownMs > 0) await releaseGate(ROB_GATE_KEY, pog.playerId, cooldownMs);
-    throw new TakaroUserError(`${victimName} was robbed recently or is being robbed right now. Try again later.`);
-  }
+  let victimGate = null;
   let keepVictimGate = false;
+  let robbed = false; // true once the fine is held: from then on the cooldown counts
   try {
-    robber.state.robReadyAt = new Date(now + cooldownMs).toISOString();
-    robber.state.robs += 1;
-    await saveState(pog.playerId, robber);
+    victimGate = await takeGate(VICTIM_GATE_KEY, target.playerId, Math.max(protectionMs, 60000));
+    if (!victimGate) {
+      throw new TakaroUserError(`${victimName} was robbed recently or is being robbed right now. Try again later.`);
+    }
+
+    // Hold the fine before the roll, so emptying the wallet during the rob cannot dodge it.
+    if (fine > 0) {
+      try {
+        await takaro.playerOnGameserver.playerOnGameServerControllerDeductCurrency(data.gameServerId, pog.playerId, {
+          currency: fine,
+        });
+      } catch (err) {
+        console.log(`rob-and-crime: could not hold the fine: ${err?.message ?? err}`);
+        throw new TakaroUserError(tooPoor((await freshPog(pog.playerId)).currency ?? 0));
+      }
+    }
+    robbed = true;
+
+    await updateState(pog.playerId, player.name, (s) => {
+      s.robReadyAt = new Date(now + cooldownMs).toISOString();
+      s.robs += 1;
+    });
 
     if (!chance(cfg.robFailChancePercent)) {
+      const backOk = await payPlayer(pog.playerId, fine, `held rob fine ${fine} back`);
+      if (!backOk) await pog.pm('Returning your held fine failed. Please tell an admin.');
+
       const pct = pctMin + Math.random() * (pctMax - pctMin);
-      const wanted = Math.max(1, cap(Math.floor((victimWallet * pct) / 100)));
+      const wanted = cap(Math.floor((victimWallet * pct) / 100));
       // Re-read the wallet: it may have changed since the checks.
       const nowWallet = (await freshPog(target.playerId)).currency ?? 0;
       const loot = Math.min(wanted, nowWallet);
@@ -112,15 +131,15 @@ async function main() {
       }
       keepVictimGate = protectionMs > 0;
 
-      robber.state.robsWon += 1;
-      robber.state.stolen += loot;
-      await saveState(pog.playerId, robber);
-      victim.state.timesRobbed += 1;
-      victim.state.lostToRobbers += loot;
-      if (protectionMs > 0) {
-        victim.state.protectedUntil = new Date(now + protectionMs).toISOString();
-      }
-      await saveState(target.playerId, victim);
+      await updateState(pog.playerId, player.name, (s) => {
+        s.robsWon += 1;
+        s.stolen += loot;
+      });
+      await updateState(target.playerId, victimName, (s) => {
+        s.timesRobbed += 1;
+        s.lostToRobbers += loot;
+        if (protectionMs > 0) s.protectedUntil = new Date(now + protectionMs).toISOString();
+      });
 
       await pog.pm(`You robbed ${victimName} and got away with ${money(loot, currencyName)}.`);
       await pmTo(victimPog.gameId, `${player.name} robbed you and took ${money(loot, currencyName)} from your wallet.`);
@@ -128,19 +147,21 @@ async function main() {
         await broadcast(`${player.name} robbed ${victimName} for ${money(loot, currencyName)}.`);
       }
     } else {
-      let paid = Math.min(fine, (await freshPog(pog.playerId)).currency ?? 0);
-      if (paid > 0 && !(await transfer(pog.id, victimPog.id, paid))) paid = 0;
-      robber.state.robFines += paid;
-      await saveState(pog.playerId, robber);
-      victim.state.finesReceived += paid;
-      await saveState(target.playerId, victim);
+      // The held fine goes to the victim.
+      const paid = (await payPlayer(target.playerId, fine, `rob fine from ${pog.playerId}`)) ? fine : 0;
+      await updateState(pog.playerId, player.name, (s) => {
+        s.robFines += fine;
+      });
+      await updateState(target.playerId, victimName, (s) => {
+        s.finesReceived += paid;
+      });
 
-      await pog.pm(`${victimName} caught you. You paid ${victimName} a fine of ${money(paid, currencyName)}.`);
+      await pog.pm(`${victimName} caught you. You paid ${victimName} a fine of ${money(fine, currencyName)}.`);
       await pmTo(victimPog.gameId, `${player.name} tried to rob you and got caught. You get ${money(paid, currencyName)} as compensation.`);
       if (cfg.announce) {
         await broadcast(`${player.name} got caught trying to rob ${victimName}.`);
       }
-      if (jail) {
+      if (jail && cfg.robJailMinutes > 0) {
         const result = await sendToJail(jail, pog, player.name, cfg.robJailMinutes, `Caught robbing ${victimName}`);
         if (result === 'jailed') {
           await pog.pm(`The guards take you to jail for ${formatDuration(cfg.robJailMinutes * 60000)}.`);
@@ -150,7 +171,9 @@ async function main() {
       }
     }
   } finally {
-    if (!keepVictimGate) await releaseGate(VICTIM_GATE_KEY, target.playerId, victimGateMs);
+    // No rob happened (victim busy, fine could not be held, an error before that): no cooldown either.
+    if (!robbed) await releaseGate(robberGate);
+    if (!keepVictimGate) await releaseGate(victimGate);
   }
 }
 
