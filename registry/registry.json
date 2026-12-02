@@ -631,6 +631,27 @@
       ]
     },
     {
+      "name": "restart-manager",
+      "description": "Scheduled restarts with countdown warnings (30/15/5/1 min), optional save and kick-all, per-game save/shutdown commands (Takaro shutdown by default) and a safe window: wait during a 7 Days to Die blood moon, while N players are online, after a PvP kill or while a console check matches, up to a max delay. Admin restartnow/restartcancel, player restartstatus. Your host must start the server again after the shutdown.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "a6c693c7442b3b27cf29bceef0d4918fc47dafbc04192888b5d7aa04ece02af5",
+          "requiredCapabilities": [
+            "chat.send",
+            "console.execute",
+            "moderation.kick",
+            "server.shutdown"
+          ],
+          "minTakaroVersion": "2.7.0"
+        }
+      ]
+    },
+    {
       "name": "rob-and-crime",
       "description": "crime = risky quick earn (reward range, fail chance, fine range). rob <player> = steal a % of an online player's wallet, never bank savings; caught = pay the victim a fine. Cooldowns, victim protection, min wallet, ROB_IMMUNE for staff/VIP, optional jail on fail via the jail module. crimestats shows your record. All games.",
       "latestVersion": "1.0.0",
