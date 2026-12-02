@@ -83,10 +83,11 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "04823cd763c32052b46b173ea6179a52e2afc334d69e642c435da10e325a6311",
+          "sha256": "1ea744f9611f5e33d50e920f1a59d65d1781585e2ed0ea0204131307a54a8030",
           "requiredCapabilities": [
             "chat.send"
-          ]
+          ],
+          "minTakaroVersion": "2.7.0"
         }
       ]
     },

@@ -10,6 +10,7 @@ import {
   finishGame,
   gameName,
   potText,
+  withGameLock,
 } from './cbg-helpers.js';
 
 async function main() {
@@ -54,10 +55,16 @@ async function main() {
     { name: game.opponentName, variable, game },
   ]);
   const hit = pickByName(candidates, name, 'player in a board game');
-  if (!(await claimEnd(hit.variable))) throw new TakaroUserError('That game already ended.');
-  const text = `An admin cancelled your ${gameName(hit.game)} game.`;
-  await finishGame(gameServerId, mod, hit.game, { refund: true, messages: { challenger: text, opponent: text } }, texts);
-  await player.pm(`Cancelled ${hit.game.challengerName} vs ${hit.game.opponentName}. Stakes refunded.`);
+  // Under the game lock, on a fresh copy: an accept that just landed must be refunded too.
+  const game = await withGameLock(gameServerId, mod.moduleId, hit.game.challengerId, async (fresh) => {
+    if (!fresh || fresh.game.id !== hit.game.id || !(await claimEnd(fresh.variable))) {
+      throw new TakaroUserError('That game already ended.');
+    }
+    return fresh.game;
+  });
+  const text = `An admin cancelled your ${gameName(game)} game.`;
+  await finishGame(gameServerId, mod, game, { refund: true, messages: { challenger: text, opponent: text } }, texts);
+  await player.pm(`Cancelled ${game.challengerName} vs ${game.opponentName}. Stakes refunded.`);
 }
 
 await main();

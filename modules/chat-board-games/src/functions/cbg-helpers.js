@@ -192,15 +192,31 @@ export async function settleOwed(gameServerId, moduleId) {
   }
 }
 
+const LOCK_TRIES = 25;
+
 /**
  * Runs fn(found) while holding the game's lock. found = { variable, game } read again inside the lock,
  * or null when the game row is gone. Two commands on one game (accept vs expiry, two RPS picks, forfeit
- * vs a winning move) can no longer both act on the same old copy. When busy: a user error, or null
- * with { quiet: true } (the cron job just tries again next minute).
+ * vs a winning move) can no longer both act on the same old copy.
+ * The lock is an atomic increment: only the caller that sees 1 holds it. Refused callers change nothing
+ * (an increment never moves the expiry of a live row) and the holder releases by deleting the row.
+ * When busy, a command tries a few more times (each try is one API call; the sandbox has no setTimeout),
+ * then gives a user error. The cron job ({ quiet: true }) tries once and just looks again next minute.
  */
 export async function withGameLock(gameServerId, moduleId, challengerId, fn, { quiet = false } = {}) {
-  if ((await bump(LOCK_KEY, gameServerId, moduleId, challengerId, 1, LOCK_MS)) !== 1) {
-    await bump(LOCK_KEY, gameServerId, moduleId, challengerId, -1, LOCK_MS);
+  let lock = null;
+  for (let i = 0; i < (quiet ? 1 : LOCK_TRIES) && !lock; i++) {
+    const res = await takaro.variable.variableControllerIncrement({
+      key: LOCK_KEY,
+      amount: 1,
+      expiresAt: new Date(Date.now() + LOCK_MS).toISOString(),
+      gameServerId,
+      moduleId,
+      playerId: challengerId,
+    });
+    if (Number(res.data.data.value) === 1) lock = res.data.data;
+  }
+  if (!lock) {
     if (quiet) return null;
     throw new TakaroUserError('That game is busy right now. Send it again in a moment.');
   }
@@ -211,9 +227,9 @@ export async function withGameLock(gameServerId, moduleId, challengerId, fn, { q
     return await fn(game ? { variable, game } : null);
   } finally {
     try {
-      await bump(LOCK_KEY, gameServerId, moduleId, challengerId, -1, LOCK_MS);
+      await takaro.variable.variableControllerDelete(lock.id);
     } catch (err) {
-      console.log(`chat-board-games: could not release the game lock: ${err}`);
+      console.log(`chat-board-games: could not release the game lock (it expires by itself): ${err}`);
     }
   }
 }
@@ -552,20 +568,21 @@ export async function finishGame(gameServerId, mod, game, outcome, texts) {
 
   if (outcome.refund) {
     // outcome.messages: { challenger, opponent } texts; a player who staked gets the refund note.
-    await payOrOwe(gameServerId, mod.moduleId, game.challengerId, bet);
-    if (accepted) await payOrOwe(gameServerId, mod.moduleId, game.opponentId, bet);
-    const refundText = bet > 0 ? ` Your ${bet} ${currency} stake was refunded.` : '';
+    const paidC = await payOrOwe(gameServerId, mod.moduleId, game.challengerId, bet);
+    const paidO = accepted ? await payOrOwe(gameServerId, mod.moduleId, game.opponentId, bet) : true;
+    const refundText = (paid) => (bet > 0 ? ` Your ${bet} ${currency} stake ${paid ? 'was refunded' : 'is refunded automatically within a few minutes'}.` : '');
     const msgs = outcome.messages ?? {};
-    if (msgs.challenger) await pmGameId(gameServerId, game.challengerGameId, `${msgs.challenger}${refundText}`);
-    if (msgs.opponent) await pmGameId(gameServerId, game.opponentGameId, `${msgs.opponent}${accepted ? refundText : ''}`);
+    if (msgs.challenger) await pmGameId(gameServerId, game.challengerGameId, `${msgs.challenger}${refundText(paidC)}`);
+    if (msgs.opponent) await pmGameId(gameServerId, game.opponentGameId, `${msgs.opponent}${accepted ? refundText(paidO) : ''}`);
     await clearGameExtras(gameServerId, mod.moduleId, game);
     return;
   }
 
   if (outcome.draw) {
-    await payOrOwe(gameServerId, mod.moduleId, game.challengerId, bet);
-    await payOrOwe(gameServerId, mod.moduleId, game.opponentId, bet);
-    const refundText = bet > 0 ? ` Stakes refunded (${bet} ${currency} each).` : '';
+    const paidC = await payOrOwe(gameServerId, mod.moduleId, game.challengerId, bet);
+    const paidO = await payOrOwe(gameServerId, mod.moduleId, game.opponentId, bet);
+    const paidBoth = paidC && paidO;
+    const refundText = bet > 0 ? ` Stakes ${paidBoth ? 'refunded' : 'are refunded automatically within a few minutes'} (${bet} ${currency} each).` : '';
     for (const p of players) {
       if (game.board) await sendBoard(gameServerId, game, p.gameId, null);
       await pmGameId(gameServerId, p.gameId, `Draw! ${game.challengerName} and ${game.opponentName} tied at ${name}.${refundText}`);

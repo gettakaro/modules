@@ -61,7 +61,8 @@ function seedGame(t: any, game: Record<string, unknown>) {
     board: Array(9).fill(''),
     ...game,
   };
-  t.variables.insert({ key: 'cbg_game', value: JSON.stringify(row), gameServerId: t.gameServerId, moduleId: t.moduleId, playerId: a.player.id });
+  // Like the module: the row is scoped to the challenger.
+  t.variables.insert({ key: 'cbg_game', value: JSON.stringify(row), gameServerId: t.gameServerId, moduleId: t.moduleId, playerId: row.challengerId as string });
   return row;
 }
 
@@ -477,6 +478,7 @@ describe('chat-board-games', () => {
   }).run();
 
   // ---------------- races and failed payouts (game lock, owed ledger) ----------------
+  const held = new Date(Date.now() + 60_000).toISOString();
   createModuleTest({
     ...base,
     name: 'accept racing the expiry cron: no stake is ever lost',
@@ -522,7 +524,7 @@ describe('chat-board-games', () => {
       this.variables.insert({
         key: 'cbg_lock',
         value: '1',
-        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        expiresAt: held,
         gameServerId: this.gameServerId,
         moduleId: this.moduleId,
         playerId: this.player.id,
@@ -531,7 +533,9 @@ describe('chat-board-games', () => {
     test: async function () {
       await fails(this, me(this), 'move', '/move 1', 'That game is busy right now. Send it again in a moment.');
       expect(JSON.parse(rows(this, 'cbg_game')[0].value).board[0]).to.equal('');
-      expect(rows(this, 'cbg_lock')[0].value).to.equal('1');
+      // Refused tries only raise the counter; they never take or move the holder's lock.
+      expect(Number(rows(this, 'cbg_lock')[0].value)).to.be.greaterThan(1);
+      expect(rows(this, 'cbg_lock')[0].expiresAt).to.equal(held);
     },
   }).run();
 
@@ -549,7 +553,7 @@ describe('chat-board-games', () => {
       add.withArgs(this.gameServerId, this.otherPlayers[0].player.id).callsFake(async (_gs: string, playerId: string, input: any) => {
         if (down) throw new Error('boom');
         this.currency.add(playerId, input.currency);
-        return { data: { data: {} } };
+        return { data: { data: {} } } as any;
       });
       await ok(this, me(this), 'forfeit', '/forfeit');
       expect(balance(this, bob(this))).to.equal(400);
@@ -561,6 +565,66 @@ describe('chat-board-games', () => {
       expect(r.success, JSON.stringify(r.logs)).to.be.true;
       expect(balance(this, bob(this))).to.equal(600);
       expect(Number(rows(this, 'cbg_owed')[0].value)).to.equal(0);
+    },
+  }).run();
+
+  createModuleTest({
+    ...base,
+    name: 'both RPS picks at the same moment: round resolved once, winner paid once',
+    setup: function () {
+      seedGame(this, { game: 'rps', bet: 100, board: null });
+      this.currency.deduct(this.player.id, 100);
+      this.currency.deduct(this.otherPlayers[0].player.id, 100);
+    },
+    test: async function () {
+      const a = me(this);
+      const b = bob(this);
+      actAs(this, a);
+      const pa = this.runCommand('move', {}, { chatMessage: '/move rock' });
+      actAs(this, b);
+      const pb = this.runCommand('move', {}, { chatMessage: '/move scissors' });
+      const results = await Promise.all([pa, pb]);
+      expect(results.every((r: any) => r.success), JSON.stringify(results.map((r: any) => r.logs))).to.be.true;
+      expect(balance(this, a)).to.equal(600);
+      expect(balance(this, b)).to.equal(400);
+      expect(rows(this, 'cbg_game')).to.have.length(0);
+    },
+  }).run();
+
+  createModuleTest({
+    ...base,
+    name: 'two challengers aim at one player at once: nobody ends up in two games',
+    otherPlayers: [
+      { name: 'Bob', currency: 500 },
+      { name: 'Carol', currency: 500 },
+    ],
+    test: async function () {
+      const a = me(this);
+      const c = carol(this);
+      actAs(this, a);
+      const pa = this.runCommand('challenge', {}, { chatMessage: '/challenge Bob ttt 50' });
+      actAs(this, c);
+      const pc = this.runCommand('challenge', {}, { chatMessage: '/challenge Bob ttt 50' });
+      await Promise.all([pa, pc]);
+      const games = rows(this, 'cbg_game');
+      expect(games.length).to.be.at.most(1);
+      // Every stake is either held by the one open challenge or back in the wallet.
+      expect(balance(this, a) + balance(this, c) + 50 * games.length).to.equal(1000);
+    },
+  }).run();
+
+  createModuleTest({
+    ...base,
+    name: 'a player whose name is a game alias can be challenged',
+    otherPlayers: [
+      { name: 'four', currency: 500 },
+      { name: 'Carol', currency: 20 },
+    ],
+    test: async function () {
+      await ok(this, me(this), 'challenge', '/challenge four ttt');
+      const game = JSON.parse(rows(this, 'cbg_game')[0].value);
+      expect(game.opponentName).to.equal('four');
+      expect(game.game).to.equal('ttt');
     },
   }).run();
 });

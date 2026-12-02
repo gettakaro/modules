@@ -11,6 +11,9 @@ import {
   findGameOf,
   takeStake,
   payOrOwe,
+  listGames,
+  withGameLock,
+  claimEnd,
   createGame,
   pmGameId,
   newBoard,
@@ -31,7 +34,8 @@ async function main() {
   if (words.length > 1 && /^\d+$/.test(words[words.length - 1])) bet = Number(words.pop());
 
   let game = null;
-  const gameIdx = words.findIndex((w) => findGame(w));
+  // The game is the last word that names one (and never the only word), so a player called "four" can be challenged.
+  const gameIdx = words.length > 1 ? words.findLastIndex((w) => findGame(w)) : -1;
   if (gameIdx >= 0) {
     game = findGame(words[gameIdx]);
     words.splice(gameIdx, 1);
@@ -92,6 +96,23 @@ async function main() {
     await payOrOwe(gameServerId, mod.moduleId, player.id, bet);
     console.log(`chat-board-games: could not store challenge: ${err}`);
     throw new TakaroUserError('Could not create the challenge. Your stake was refunded. Please try again.');
+  }
+
+  // Two challengers can aim at one player at the same moment. Look again now that our row exists:
+  // if either player is in another game, ours backs off, so nobody is ever in two games.
+  const clash = (await listGames(gameServerId, mod.moduleId)).filter(
+    ({ game: g }) => g.id !== row.id && [g.challengerId, g.opponentId].some((id) => id === target.id || id === player.id),
+  );
+  if (clash.length) {
+    const backedOff = await withGameLock(gameServerId, mod.moduleId, player.id, async (fresh) => {
+      if (!fresh || fresh.game.id !== row.id || fresh.game.status !== 'pending') return false;
+      return claimEnd(fresh.variable);
+    });
+    if (backedOff) {
+      const paid = await payOrOwe(gameServerId, mod.moduleId, player.id, bet);
+      const back = bet > 0 ? ` Your stake ${paid ? 'was refunded' : 'is refunded automatically within a few minutes'}.` : '';
+      throw new TakaroUserError(`${target.name} just got another challenge. Try again later.${back}`);
+    }
   }
 
   const betText = bet > 0 ? ` for ${bet} ${currency} each (winner takes ${bet * 2})` : '';
