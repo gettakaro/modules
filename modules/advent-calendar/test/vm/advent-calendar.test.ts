@@ -80,7 +80,7 @@ const tests = [
     test: async function () {
       const result = await this.runCommand('advent');
       expect(result.success).to.be.false;
-      expect(this.userError(result)).to.equal('You already opened door 5.');
+      expect(this.userError(result)).to.equal('You already opened door 5 today. Next door in 14h. Doors opened: 1/24.');
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
     },
   }),
@@ -116,6 +116,51 @@ const tests = [
       expect(second.success).to.be.false;
       expect(this.userError(second)).to.equal('You used all 1 of your catch-ups for missed doors.');
       expect(progress(this)).to.deep.equal({ opened: [2], catchUps: 1 });
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(50);
+    },
+  }),
+
+  createModuleTest({
+    name: 'parallel catch-ups for different doors cannot pass the limit',
+    module: MODULE,
+    now: DEC5,
+    permissions: [{ permission: 'ADVENT_CALENDAR_CATCH_UP', count: 1 }],
+    test: async function () {
+      const results = await Promise.all([1, 2, 3, 4].map((day) => this.runCommand('advent', { day })));
+      expect(results.filter((r) => r.success).length).to.equal(1);
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(50);
+    },
+  }),
+
+  createModuleTest({
+    name: 'parallel opens of the same door pay once',
+    module: MODULE,
+    now: DEC5,
+    permissions: [],
+    test: async function () {
+      const results = await Promise.all([this.runCommand('advent'), this.runCommand('advent'), this.runCommand('advent')]);
+      expect(results.filter((r) => r.success).length).to.equal(1);
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(50);
+    },
+  }),
+
+  createModuleTest({
+    name: 'failed currency releases the door; retry pays once',
+    module: MODULE,
+    now: DEC5,
+    permissions: [],
+    test: async function () {
+      const add = this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!;
+      add.onFirstCall().rejects(new Error('Request failed with status code 500'));
+      const first = await this.runCommand('advent');
+      expect(first.success).to.be.false;
+      expect(this.userError(first)).to.equal('Door 5 is stuck, nothing was given. Please try again in a moment.');
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
+      const second = await this.runCommand('advent');
+      expect(second.success, JSON.stringify(second.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(50);
+      const third = await this.runCommand('advent');
+      expect(third.success).to.be.false;
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(50);
     },
   }),
@@ -246,6 +291,33 @@ const tests = [
       expect(hook.success, JSON.stringify(hook.logs)).to.be.true;
       expect(this.pms()).to.include('You got 1 advent calendar item(s) that could not be given before.');
       expect(this.variables.all.find((v) => v.key === 'advent_pending_items')).to.be.undefined;
+    },
+  }),
+
+  createModuleTest({
+    name: 'two join hooks at once deliver queued items only once',
+    module: MODULE,
+    now: DEC5,
+    permissions: [],
+    setup: function () {
+      this.variables.insert({
+        key: 'advent_pending_items',
+        value: JSON.stringify([{ item: 'item-candy', amount: 3 }]),
+        gameServerId: this.gameServerId,
+        moduleId: this.moduleId,
+        playerId: this.pog.playerId,
+      });
+    },
+    test: async function () {
+      const give = this.client.stubs.gameserver.gameServerControllerGiveItem!;
+      give.resolves();
+      const hooks = await Promise.all([
+        this.runHook('on-join', { eventType: 'player-connected' }),
+        this.runHook('on-join', { eventType: 'player-connected' }),
+      ]);
+      expect(hooks.every((h) => h.success), JSON.stringify(hooks.map((h) => h.logs))).to.be.true;
+      expect(give.callCount).to.equal(1);
+      expect(this.variables.all.filter((v) => v.key.startsWith('advent_pending_'))).to.deep.equal([]);
     },
   }),
 

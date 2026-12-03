@@ -1,6 +1,7 @@
 import { data, takaro, checkPermission, TakaroUserError } from '@takaro/helpers';
 import {
   CATCH_UP_PERMISSION,
+  claimCatchUpSlot,
   claimDoor,
   describeReward,
   doorDate,
@@ -82,22 +83,51 @@ async function main() {
     }
   }
 
-  const claimId = await claimDoor(event, door, gameServerId, moduleId, pog.playerId, nowMs);
+  // Catch-up: take a slot first (atomic), so several catch-ups at the same time cannot pass the limit.
+  let slotId = null;
+  if (isCatchUp && catchUpLimit(pog) !== Infinity) {
+    slotId = await claimCatchUpSlot(event, catchUpLimit(pog), progress.legacyCatchUps, gameServerId, moduleId, pog.playerId, nowMs);
+    if (!slotId) throw new TakaroUserError(`You used all ${catchUpLimit(pog)} of your catch-ups for missed doors.`);
+  }
+
+  // The door claim is a unique row: of two commands for the same door only one gets it.
+  let claimId;
+  try {
+    claimId = await claimDoor(event, door, gameServerId, moduleId, pog.playerId, nowMs);
+  } catch (err) {
+    if (slotId) await releaseDoor(slotId);
+    throw err;
+  }
   if (!claimId) {
+    if (slotId) await releaseDoor(slotId);
     throw new TakaroUserError(`You already opened door ${door}.`);
   }
 
   const reward = rewardForDoor(config, door, totalDays);
-  let result;
-  try {
-    result = await giveReward({ gameServerId, moduleId, playerId: pog.playerId, reward, config, nowMs });
-  } catch (err) {
-    console.error(`advent-calendar: reward for door ${door} failed for ${player.name}: ${err}`);
-    await releaseDoor(claimId);
-    throw new TakaroUserError(`Door ${door} is stuck, nothing was given. Please try again in a moment.`);
+  const result = await giveReward({
+    gameServerId,
+    moduleId,
+    playerId: pog.playerId,
+    reward,
+    config,
+    nowMs,
+    tag: `${event.eventKey}_${door}`,
+  });
+  if (result.paid === false) {
+    // Nothing was given: undo the claims so the player can try again.
+    const released = (await releaseDoor(claimId)) && (!slotId || (await releaseDoor(slotId)));
+    throw new TakaroUserError(
+      released
+        ? `Door ${door} is stuck, nothing was given. Please try again in a moment.`
+        : `Door ${door} is stuck, nothing was given. Please tell an admin (door ${door} needs a reset).`,
+    );
+  }
+  if (result.paid === 'unknown') {
+    // Keep the claim: paying again could pay twice.
+    throw new TakaroUserError(`Door ${door} had a problem and the gift may not have arrived. Please tell an admin.`);
   }
 
-  progress.opened.push(door);
+  if (!progress.opened.includes(door)) progress.opened.push(door);
   if (isCatchUp) progress.catchUps += 1;
   await saveProgress(event, gameServerId, moduleId, pog.playerId, progress);
 
@@ -106,6 +136,9 @@ async function main() {
   await pog.pm(`${isCatchUp ? 'Catch-up! ' : ''}You opened door ${door} of the ${name}: ${rewardText}.`);
   if (result.itemsQueued > 0) {
     await pog.pm(`${result.itemsQueued} item(s) could not be given now. You get them when you join next time.`);
+  }
+  if (result.itemsLost > 0) {
+    await pog.pm(`${result.itemsLost} item(s) could not be given. Please tell an admin.`);
   }
   if (result.roleFailed) {
     await pog.pm('Your reward role could not be given. Please tell an admin.');
