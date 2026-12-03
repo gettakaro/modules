@@ -6,7 +6,9 @@ export const CATCH_UP_PERMISSION = 'ADVENT_CALENDAR_CATCH_UP';
 export const MANAGE_PERMISSION = 'ADVENT_CALENDAR_MANAGE';
 const PROGRESS_PREFIX = 'advent_progress_';
 const DOOR_PREFIX = 'advent_door_';
-const PENDING_ITEMS_KEY = 'advent_pending_items';
+const CATCH_UP_PREFIX = 'advent_catchup_';
+// Queued items: one row per failed delivery (advent_pending_<id>); the old shared row was advent_pending_items.
+const PENDING_PREFIX = 'advent_pending_';
 export const ANNOUNCED_KEY = 'advent_announced';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -19,7 +21,10 @@ export function parseStartDate(value) {
   const year = match[1] ? Number(match[1]) : null;
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (month < 1 || month > 12 || day < 1) return null;
+  // Real month length (MM-DD uses a leap year so Feb 29 is allowed; it rolls to Mar 1 in other years).
+  const monthDays = new Date(Date.UTC(year ?? 2024, month, 0)).getUTCDate();
+  if (day > monthDays) return null;
   return { year, month, day };
 }
 
@@ -29,9 +34,11 @@ export function offsetMs(config) {
   return Math.round(hours * 60) * 60 * 1000;
 }
 
-export function totalDays(config) {
+/** A yearly (MM-DD) event is capped at 365 days so last year's event never overlaps this year's start. */
+export function totalDays(config, start = parseStartDate(config.startDate)) {
   const n = Math.floor(Number(config.numberOfDays));
-  return Number.isFinite(n) && n >= 1 ? Math.min(n, 366) : 24;
+  const max = start && start.year === null ? 365 : 366;
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, max) : 24;
 }
 
 /** Local midnight as a UTC-based day stamp (ms). */
@@ -46,7 +53,7 @@ function dayStamp(year, month, day) {
  */
 export function resolveEvent(config, nowMs) {
   const start = parseStartDate(config.startDate);
-  const days = totalDays(config);
+  const days = totalDays(config, start);
   const offset = offsetMs(config);
   if (!start) return { status: 'invalid', totalDays: days };
 
@@ -178,31 +185,96 @@ async function giveItems(gameServerId, playerId, items) {
   return failed;
 }
 
+function httpStatus(err) {
+  const status = err && (err.status ?? (err.response && err.response.status));
+  if (status) return Number(status);
+  const match = /status code (\d{3})/.exec(String(err && err.message));
+  return match ? Number(match[1]) : null;
+}
+
+async function balanceOf(gameServerId, playerId) {
+  const res = await takaro.playerOnGameserver.playerOnGameServerControllerGetOne(gameServerId, playerId);
+  return Number(res.data.data.currency) || 0;
+}
+
 /**
- * Pays one door. Currency first: if that fails nothing was given and the caller undoes the claim.
- * Items that fail are queued for the next join; a failed role is logged.
+ * Pays the currency of one door. Returns true when paid. When the call fails, the balance is read
+ * again: a timeout can still have paid, and saying "not paid" then would let the player claim twice.
  */
-export async function giveReward({ gameServerId, moduleId, playerId, reward, config, nowMs }) {
-  if (reward.currency > 0) {
-    await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, playerId, {
-      currency: reward.currency,
-    });
+async function payCurrency(gameServerId, playerId, amount) {
+  let before = null;
+  try {
+    before = await balanceOf(gameServerId, playerId);
+  } catch (err) {
+    console.error(`advent-calendar: could not read balance of ${playerId}: ${err}`);
   }
-  const result = { itemsQueued: 0, roleFailed: false };
+  try {
+    await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, playerId, { currency: amount });
+    return true;
+  } catch (err) {
+    console.error(`advent-calendar: add currency to ${playerId} failed: ${err}`);
+    if (before === null) return 'unknown';
+    try {
+      return (await balanceOf(gameServerId, playerId)) >= before + amount ? true : false;
+    } catch {
+      return 'unknown';
+    }
+  }
+}
+
+async function queueItems(gameServerId, moduleId, playerId, items, tag) {
+  try {
+    await takaro.variable.variableControllerCreate({
+      key: `${PENDING_PREFIX}${tag}`,
+      value: JSON.stringify(items),
+      gameServerId,
+      moduleId,
+      playerId,
+    });
+    return true;
+  } catch (err) {
+    console.error(`advent-calendar: could not queue ${items.length} item(s) for ${playerId}: ${err}`);
+    return false;
+  }
+}
+
+async function hasRole(playerId, roleId) {
+  try {
+    const res = await takaro.player.playerControllerGetOne(playerId);
+    const roles = res.data.data.roleAssignments || [];
+    return roles.some((r) => r.roleId === roleId && !r.expiresAt);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pays one door. Currency first. Returns { paid } with paid = true | false | 'unknown'.
+ * Only paid === false means nothing was given (the caller may then undo the claim).
+ * After the currency nothing throws: failed items are queued for the next join, a failed role is logged.
+ */
+export async function giveReward({ gameServerId, moduleId, playerId, reward, config, nowMs, tag }) {
+  const result = { paid: true, itemsQueued: 0, itemsLost: 0, roleFailed: false };
+  if (reward.currency > 0) {
+    result.paid = await payCurrency(gameServerId, playerId, reward.currency);
+    if (result.paid !== true) return result;
+  }
   if (reward.items.length > 0) {
     const failed = await giveItems(gameServerId, playerId, reward.items);
     if (failed.length > 0) {
-      const existing = parseJson(await findVariable(PENDING_ITEMS_KEY, gameServerId, moduleId, playerId), []);
-      await saveVariable(PENDING_ITEMS_KEY, gameServerId, moduleId, playerId, existing.concat(failed));
-      result.itemsQueued = failed.length;
+      if (await queueItems(gameServerId, moduleId, playerId, failed, tag)) result.itemsQueued = failed.length;
+      else result.itemsLost = failed.length;
     }
   }
   if (reward.roleId) {
     try {
-      const body = { gameServerId };
-      const roleDays = Number(config.roleDays) || 0;
-      if (roleDays > 0) body.expiresAt = new Date(nowMs + roleDays * DAY_MS).toISOString();
-      await takaro.player.playerControllerAssignRole(playerId, reward.roleId, body);
+      // Never replace a permanent role with an expiring one.
+      if (!(await hasRole(playerId, reward.roleId))) {
+        const body = { gameServerId };
+        const roleDays = Number(config.roleDays) || 0;
+        if (roleDays > 0) body.expiresAt = new Date(nowMs + roleDays * DAY_MS).toISOString();
+        await takaro.player.playerControllerAssignRole(playerId, reward.roleId, body);
+      }
     } catch (err) {
       console.error(`advent-calendar: assign role ${reward.roleId} to ${playerId} failed: ${err}`);
       result.roleFailed = true;
@@ -211,15 +283,32 @@ export async function giveReward({ gameServerId, moduleId, playerId, reward, con
   return result;
 }
 
-/** Gives queued items to a player who just joined. Returns how many were delivered. */
+/**
+ * Gives queued items to a player who just joined. Each queue row is deleted BEFORE its items are
+ * given: the delete succeeds only once, so two join hooks at the same time cannot both deliver it.
+ * Returns how many items were delivered.
+ */
 export async function deliverPendingItems(gameServerId, moduleId, playerId) {
-  const variable = await findVariable(PENDING_ITEMS_KEY, gameServerId, moduleId, playerId);
-  const pending = parseJson(variable, []);
-  if (pending.length === 0) return 0;
-  const failed = await giveItems(gameServerId, playerId, pending);
-  if (failed.length === 0) await takaro.variable.variableControllerDelete(variable.id);
-  else await saveVariable(PENDING_ITEMS_KEY, gameServerId, moduleId, playerId, failed);
-  return pending.length - failed.length;
+  const res = await takaro.variable.variableControllerSearch({
+    filters: { gameServerId: [gameServerId], moduleId: [moduleId], playerId: [playerId] },
+    search: { key: [PENDING_PREFIX] },
+    limit: 100,
+  });
+  let delivered = 0;
+  for (const row of res.data.data.filter((v) => v.key.startsWith(PENDING_PREFIX))) {
+    const items = cleanItems(parseJson(row, []));
+    try {
+      await takaro.variable.variableControllerDelete(row.id);
+    } catch (err) {
+      if (httpStatus(err) !== 404) console.error(`advent-calendar: could not take queue row ${row.id}: ${err}`);
+      continue; // someone else took it (or it is gone)
+    }
+    if (items.length === 0) continue;
+    const failed = await giveItems(gameServerId, playerId, items);
+    delivered += items.length - failed.length;
+    if (failed.length > 0) await queueItems(gameServerId, moduleId, playerId, failed, `${row.id}_${Date.now()}`);
+  }
+  return delivered;
 }
 
 // ---------- variables ----------
@@ -252,17 +341,31 @@ export async function saveVariable(key, gameServerId, moduleId, playerId, value)
   }
 }
 
-/** This player's progress for one event: { opened: number[], catchUps: number }. */
+/**
+ * This player's progress for one event: { opened, catchUps, legacyCatchUps }.
+ * The claim rows (doors, catch-up slots) are the truth; the progress row is a cache that can lag behind
+ * when two commands save at the same time. legacyCatchUps = catch-ups counted before slot rows existed.
+ */
 export async function getProgress(event, gameServerId, moduleId, playerId) {
   const value = parseJson(await findVariable(PROGRESS_PREFIX + event.eventKey, gameServerId, moduleId, playerId), {});
-  return {
-    opened: Array.isArray(value.opened) ? value.opened.map(Number) : [],
-    catchUps: Number(value.catchUps) || 0,
-  };
+  const cached = Array.isArray(value.opened) ? value.opened.map(Number) : [];
+  const claimed = await claimedDoors(event, gameServerId, moduleId, playerId);
+  const opened = [...new Set([...cached, ...claimed])].sort((a, b) => a - b);
+  const slots = await catchUpsUsed(event, gameServerId, moduleId, playerId);
+  const rowCatchUps = Number(value.catchUps) || 0;
+  return { opened, catchUps: Math.max(rowCatchUps, slots), legacyCatchUps: Math.max(0, rowCatchUps - slots) };
 }
 
+/** Best effort: never throws (the reward was already paid when this runs). */
 export async function saveProgress(event, gameServerId, moduleId, playerId, progress) {
-  await saveVariable(PROGRESS_PREFIX + event.eventKey, gameServerId, moduleId, playerId, progress);
+  try {
+    await saveVariable(PROGRESS_PREFIX + event.eventKey, gameServerId, moduleId, playerId, {
+      opened: progress.opened,
+      catchUps: progress.catchUps,
+    });
+  } catch (err) {
+    console.error(`advent-calendar: could not save progress for ${playerId}: ${err}`);
+  }
 }
 
 /**
@@ -280,18 +383,68 @@ export async function claimDoor(event, door, gameServerId, moduleId, playerId, n
     });
     return res.data.data.id;
   } catch (err) {
-    const text = String(err && err.message);
-    if (text.includes('409') || /exist|conflict|unique/i.test(text)) return null;
+    if (httpStatus(err) === 409) return null;
     throw err;
   }
 }
 
+/** Undoes a claim. Returns false when that failed (the door then stays claimed). */
 export async function releaseDoor(claimId) {
   try {
     await takaro.variable.variableControllerDelete(claimId);
+    return true;
   } catch (err) {
-    console.error(`advent-calendar: could not release door claim ${claimId}: ${err}`);
+    console.error(`advent-calendar: could not release claim ${claimId}: ${err}`);
+    return false;
   }
+}
+
+/** Every door this player claimed in this event (the claim rows are the truth, not the progress row). */
+export async function claimedDoors(event, gameServerId, moduleId, playerId) {
+  const prefix = `${DOOR_PREFIX}${event.eventKey}_`;
+  const res = await takaro.variable.variableControllerSearch({
+    filters: { gameServerId: [gameServerId], moduleId: [moduleId], playerId: [playerId] },
+    search: { key: [prefix] },
+    limit: 1000,
+  });
+  return res.data.data
+    .filter((v) => v.key.startsWith(prefix))
+    .map((v) => Number(v.key.slice(prefix.length)))
+    .filter((n) => Number.isInteger(n) && n > 0);
+}
+
+/**
+ * Takes one catch-up slot atomically: slot n is a unique key, so of several commands at the same time
+ * only one gets each slot. `used` = catch-ups already counted (old progress rows). Returns the slot
+ * claim id, or null when all `limit` slots are taken.
+ */
+export async function claimCatchUpSlot(event, limit, used, gameServerId, moduleId, playerId, nowMs) {
+  for (let n = used + 1; n <= limit; n++) {
+    try {
+      const res = await takaro.variable.variableControllerCreate({
+        key: `${CATCH_UP_PREFIX}${event.eventKey}_${n}`,
+        value: String(nowMs),
+        gameServerId,
+        moduleId,
+        playerId,
+      });
+      return res.data.data.id;
+    } catch (err) {
+      if (httpStatus(err) !== 409) throw err;
+    }
+  }
+  return null;
+}
+
+/** How many catch-up slots this player used in this event. */
+export async function catchUpsUsed(event, gameServerId, moduleId, playerId) {
+  const prefix = `${CATCH_UP_PREFIX}${event.eventKey}_`;
+  const res = await takaro.variable.variableControllerSearch({
+    filters: { gameServerId: [gameServerId], moduleId: [moduleId], playerId: [playerId] },
+    search: { key: [prefix] },
+    limit: 1000,
+  });
+  return res.data.data.filter((v) => v.key.startsWith(prefix)).length;
 }
 
 // ---------- settings / text ----------

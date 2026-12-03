@@ -3,7 +3,7 @@
   "author": "Takaro",
   "description": "A daily door calendar for any season. From the start date (default Dec 1, 24 doors) players type `advent` once a day to open today's door and get its gift: currency, items and/or a role. The last door holds a bigger gift. Missed doors stay locked, except for players with the catch-up permission (VIP, optional limit). New doors are announced, players are reminded on join, and openings can be broadcast. Admins check the setup with `adventpreview [door]`. Reuse it for Halloween, anniversaries or any event by changing the start date, number of days and event name.",
   "summary": "Daily door calendar (default Dec 1-24): players type advent once a day for currency, items or a role, with a bigger gift on the last door. Missed doors stay locked except with the catch-up permission (VIP). New-door announcements, join reminders, optional broadcasts and an admin preview. Reusable for Halloween or any event.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "supportedGames": [
     "all"
   ],
