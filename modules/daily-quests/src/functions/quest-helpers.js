@@ -177,7 +177,6 @@ export async function eligibleQuests(ctx) {
       console.log(`daily-quests: skipping quest ${q.id}, another quest already uses this id`);
       continue;
     }
-    seen.add(q.id);
     if (q.type === 'command') {
       const wanted = splitList(q.filter);
       if (wanted.length === 0) continue;
@@ -187,6 +186,7 @@ export async function eligibleQuests(ctx) {
         continue;
       }
     }
+    seen.add(q.id);
     out.push(q);
   }
   return out;
@@ -549,10 +549,15 @@ export async function trackProgress(ctx, playerId, type, amount, matches = () =>
       await pm(ctx, playerId, `Quest complete: ${await describeQuest(ctx, quest)}!`);
       continue;
     }
-    const claim = await claimPayout(ctx, playerId, `${PAID_KEY_PREFIX}${state.day}:${quest.id}`);
-    if (claim === 'paid') continue;
+    // Slot index + id: a state from 1.0.0 can hold two quests with one id.
+    const slot = state.quests.indexOf(quest);
+    const claim = await claimPayout(ctx, playerId, `${PAID_KEY_PREFIX}${state.day}:${slot}:${quest.id}`);
+    if (claim === 'paid') {
+      await pm(ctx, playerId, `Quest complete: ${await describeQuest(ctx, quest)}! (reward already paid today)`);
+      continue;
+    }
     if (claim === 'unclear') {
-      if (quest.rewardCurrency > 0) notPaid.push(quest.rewardCurrency);
+      // Its credit stays in ignoreCredits: another handler may be paying it right now.
       console.error(`daily-quests: UNPAID quest ${quest.id} on ${state.day} for player ${playerId} (claim unclear)`);
       await pm(ctx, playerId, `Quest complete: ${await describeQuest(ctx, quest)}! The reward could not be paid. Ask an admin.`);
       continue;
@@ -566,7 +571,6 @@ export async function trackProgress(ctx, playerId, type, amount, matches = () =>
   if (payBonus) {
     bonusClaim = bonus > 0 ? await claimPayout(ctx, playerId, `${BONUS_KEY_PREFIX}${state.day}`) : 'won';
     if (bonusClaim === 'unclear') {
-      notPaid.push(bonus);
       console.error(`daily-quests: UNPAID bonus on ${state.day} for player ${playerId} (claim unclear)`);
       await pm(ctx, playerId, 'All daily quests done! The bonus could not be paid. Ask an admin.');
     }
@@ -591,7 +595,8 @@ export async function trackProgress(ctx, playerId, type, amount, matches = () =>
         });
         bonusText = ` Bonus: ${bonus} ${await getSetting(ctx, 'currencyName', 'coins')}.`;
       } catch (err) {
-        console.error(`daily-quests: bonus failed for ${playerId}: ${err}`);
+        console.error(`daily-quests: UNPAID bonus for ${playerId}: ${err}`);
+        bonusText = ' The bonus could not be paid. Ask an admin.';
       }
     }
     await pm(ctx, playerId, `All daily quests done!${bonusText} New quests after the daily reset.`);

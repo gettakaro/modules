@@ -248,7 +248,7 @@ const tests = [
       // A racing handler worked from an older copy: it paid the kill quest, then its save was overwritten.
       seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
       this.variables.insert({
-        key: `dq_paid:${TODAY}:kill-zombies`,
+        key: `dq_paid:${TODAY}:0:kill-zombies`,
         value: '1',
         gameServerId: this.gameServerId,
         moduleId: this.moduleId,
@@ -260,7 +260,7 @@ const tests = [
       expect(result.success, JSON.stringify(result.logs)).to.be.true;
       expect(stateOf(this, this.pog.playerId).quests[0].done).to.be.true;
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
-      expect(this.pms().some((m: string) => m.startsWith('Quest complete'))).to.be.false;
+      expect(this.pms()).to.include('Quest complete: Kill 4 zombies! (reward already paid today)');
     },
   }),
 
@@ -273,7 +273,7 @@ const tests = [
     setup: function () {
       seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
       this.variables.insert({
-        key: 'dq_paid:2026-11-04:kill-zombies',
+        key: 'dq_paid:2026-11-04:0:kill-zombies',
         value: '1',
         gameServerId: this.gameServerId,
         moduleId: this.moduleId,
@@ -283,7 +283,7 @@ const tests = [
     test: async function () {
       await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
-      const gate = this.variables.all.find((r) => r.key === `dq_paid:${TODAY}:kill-zombies`) as { expiresAt?: string } | undefined;
+      const gate = this.variables.all.find((r) => r.key === `dq_paid:${TODAY}:0:kill-zombies`) as { expiresAt?: string } | undefined;
       expect(gate).to.not.equal(undefined);
       expect(gate?.expiresAt).to.be.a('string');
     },
@@ -327,7 +327,7 @@ const tests = [
       const result = await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
       expect(result.success, JSON.stringify(result.logs)).to.be.true;
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
-      expect(this.variables.all.filter((r) => r.key === `dq_paid:${TODAY}:kill-zombies`)).to.have.length(1);
+      expect(this.variables.all.filter((r) => r.key === `dq_paid:${TODAY}:0:kill-zombies`)).to.have.length(1);
     },
   }),
 
@@ -348,7 +348,6 @@ const tests = [
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
       const state = stateOf(this, this.pog.playerId);
       expect(state.quests[0].done).to.be.true;
-      expect(state.ignoreCredits).to.deep.equal([]);
       expect(this.pms()).to.include('Quest complete: Kill 4 zombies! The reward could not be paid. Ask an admin.');
     },
   }),
