@@ -79,11 +79,21 @@ export function cleanItems(list) {
   return out;
 }
 
-/** "item:amount[:quality]" tokens from the admin command. Returns { items } or { error }. */
+/**
+ * "item:amount[:quality]" tokens from the admin command. Returns { items } or { error }.
+ * Item names may hold colons themselves (Minecraft: minecraft:diamond:3), so the amount is the first
+ * part after the name that starts like a number; everything before it is the item name.
+ */
 export function parseItemTokens(tokens) {
   const items = [];
   for (const token of tokens) {
-    const [name, amountRaw, quality] = token.split(':');
+    const parts = token.split(':');
+    while (parts.length > 1 && parts[parts.length - 1] === '') parts.pop();
+    let at = parts.findIndex((part, i) => i > 0 && /^[-+]?\.?\d/.test(part));
+    if (at === -1) at = parts.length;
+    const name = parts.slice(0, at).join(':');
+    const amountRaw = parts[at];
+    const quality = parts.slice(at + 1).join(':');
     if (!name) return { error: `Item "${token}" is not valid. Use item:amount, for example medicalBandage:5.` };
     const amount = amountRaw === undefined || amountRaw === '' ? 1 : wholeNumber(amountRaw, MAX_ITEM_AMOUNT);
     if (!amount) return { error: `Item "${token}": the amount must be a whole number from 1 to ${MAX_ITEM_AMOUNT}.` };

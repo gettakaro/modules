@@ -399,6 +399,23 @@ const tests = [
   }),
 
   createModuleTest({
+    name: 'admin create keeps namespaced item names (minecraft:diamond:3) and quality',
+    module: MODULE,
+    now: NOW,
+    permissions: BOTH,
+    test: async function () {
+      await ok(this, me(this), 'promo', '/promo create MCKIT 0 0 0 minecraft:diamond:3 minecraft:bread gunPistol:1:6');
+      const give = this.client.stubs.gameserver.gameServerControllerGiveItem!;
+      await ok(this, me(this), 'redeem', '/redeem mckit');
+      expect(give.callCount).to.equal(3);
+      expect(give.firstCall.args[2]).to.deep.equal({ name: 'minecraft:diamond', amount: 3, quality: '' });
+      expect(give.secondCall.args[2]).to.deep.equal({ name: 'minecraft:bread', amount: 1, quality: '' });
+      expect(give.thirdCall.args[2]).to.deep.equal({ name: 'gunPistol', amount: 1, quality: '6' });
+      await fails(this, me(this), 'promo', '/promo create MCKIT2 0 0 0 minecraft:diamond:-1', 'Item "minecraft:diamond:-1": the amount must be a whole number from 1 to 100000.');
+    },
+  }),
+
+  createModuleTest({
     name: 'create refuses bad input and money exploits',
     module: MODULE,
     now: NOW,
