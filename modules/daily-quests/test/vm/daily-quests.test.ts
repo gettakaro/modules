@@ -50,6 +50,16 @@ function seed(this: any, state: Record<string, unknown>, playerId?: string) {
   });
 }
 
+function dayGate(this: any, quests: unknown[], playerId?: string) {
+  this.variables.insert({
+    key: `dq_day:${TODAY}`,
+    value: JSON.stringify(quests),
+    gameServerId: this.gameServerId,
+    moduleId: this.moduleId,
+    playerId: playerId ?? this.pog.playerId,
+  });
+}
+
 const KILL = quest('kill-zombies', 'kill', 4, { filter: 'zombie', rewardCurrency: 100, description: 'Kill {target} zombies' });
 const CHAT = quest('chat-3', 'chat', 3, { rewardCurrency: 10 });
 const EARN = quest('earn-200', 'currency', 200, { rewardCurrency: 50 });
@@ -94,9 +104,10 @@ const tests = [
     random: 0,
     userConfig: { questsPerDay: 1, quests: [KILL, PLAY] },
     setup: function () {
-      // The chat hook for the same chat line saves the player's day between our read and our create.
+      // The chat hook for the same chat line starts the player's day between our read and our create.
       const t = this;
       this.client.stubs.variable.variableControllerCreate?.onFirstCall().callsFake(async () => {
+        dayGate.call(t, [active(PLAY)]);
         seed.call(t, { quests: [active(PLAY, 5)], lastTick: NOW.toISOString() });
         throw Object.assign(new Error('Request failed with status code 409'), { status: 409 });
       });
@@ -110,6 +121,39 @@ const tests = [
       const pms = this.pms();
       expect(pms[0]).to.equal('Daily quests (0/1 done, reset in 14h 0m):');
       expect(pms[1]).to.contain('1. Play 30 minutes - 5/30');
+    },
+  }),
+
+  createModuleTest({
+    name: 'a new day over an old state adopts the quests another handler picked for today',
+    module: MODULE,
+    now: NOW,
+    random: 0,
+    userConfig: { questsPerDay: 1, quests: [KILL, PLAY] },
+    setup: function () {
+      seed.call(this, { day: '2026-11-04', quests: [active(KILL, 2)] });
+      // The reset cron already picked today's quests but has not saved its state yet.
+      dayGate.call(this, [active(PLAY)]);
+    },
+    test: async function () {
+      const result = await this.runCommand('quests');
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      const state = stateOf(this, this.pog.playerId);
+      expect(state.day).to.equal(TODAY);
+      expect(state.quests.map((q: { id: string }) => q.id)).to.deep.equal(['play-30']);
+      expect(this.pms()).to.not.include('New daily quests are ready! Type /quests to see them.');
+    },
+  }),
+
+  createModuleTest({
+    name: 'two quests with one id: only the first is handed out',
+    module: MODULE,
+    now: NOW,
+    userConfig: { questsPerDay: 3, quests: [KILL, { ...KILL, rewardCurrency: 999 }, PLAY] },
+    test: async function () {
+      await this.runCommand('quests');
+      const ids = stateOf(this, this.pog.playerId).quests.map((q: { id: string; rewardCurrency: number }) => `${q.id}:${q.rewardCurrency}`);
+      expect(ids.sort()).to.deep.equal(['kill-zombies:100', 'play-30:20']);
     },
   }),
 
@@ -154,7 +198,8 @@ const tests = [
       expect(state.quests[0].progress).to.equal(0);
       expect(state.quests[0].done).to.be.false;
       expect(state.rerollsUsed).to.equal(0);
-      expect(this.variables.all).to.have.length(1);
+      // One state row plus today's day gate (expires by itself).
+      expect(this.variables.all.map((r) => r.key).sort()).to.deep.equal([`dq_day:${TODAY}`, STATE_KEY]);
     },
   }),
 
@@ -203,8 +248,8 @@ const tests = [
       // A racing handler worked from an older copy: it paid the kill quest, then its save was overwritten.
       seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
       this.variables.insert({
-        key: 'dq_paid:kill-zombies',
-        value: TODAY,
+        key: `dq_paid:${TODAY}:kill-zombies`,
+        value: '1',
         gameServerId: this.gameServerId,
         moduleId: this.moduleId,
         playerId: this.pog.playerId,
@@ -220,7 +265,7 @@ const tests = [
   }),
 
   createModuleTest({
-    name: "yesterday's payout gate is replaced, so the quest pays again on a new day",
+    name: "yesterday's payout gate does not block today's payout, and gates expire by themselves",
     module: MODULE,
     now: NOW,
     currency: 0,
@@ -228,8 +273,8 @@ const tests = [
     setup: function () {
       seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
       this.variables.insert({
-        key: 'dq_paid:kill-zombies',
-        value: '2026-11-04',
+        key: 'dq_paid:2026-11-04:kill-zombies',
+        value: '1',
         gameServerId: this.gameServerId,
         moduleId: this.moduleId,
         playerId: this.pog.playerId,
@@ -238,8 +283,32 @@ const tests = [
     test: async function () {
       await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
-      const gates = this.variables.all.filter((r) => r.key === 'dq_paid:kill-zombies');
-      expect(gates.map((r) => r.value)).to.deep.equal([TODAY]);
+      const gate = this.variables.all.find((r) => r.key === `dq_paid:${TODAY}:kill-zombies`) as { expiresAt?: string } | undefined;
+      expect(gate).to.not.equal(undefined);
+      expect(gate?.expiresAt).to.be.a('string');
+    },
+  }),
+
+  createModuleTest({
+    name: 'a payout gate error pays nothing, tells the player and keeps currency quests counting',
+    module: MODULE,
+    now: NOW,
+    currency: 0,
+    userConfig: { quests: [KILL, PLAY] },
+    setup: function () {
+      seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
+      this.client.stubs.variable.variableControllerCreate?.onFirstCall().rejects(
+        Object.assign(new Error('Request failed with status code 500'), { status: 500 }),
+      );
+    },
+    test: async function () {
+      const result = await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
+      expect(this.pms()).to.include('Quest complete: Kill 4 zombies! The reward could not be paid. Ask an admin.');
+      const state = stateOf(this, this.pog.playerId);
+      expect(state.quests[0].done).to.be.true;
+      expect(state.ignoreCredits).to.deep.equal([]);
     },
   }),
 
@@ -253,6 +322,7 @@ const tests = [
     setup: function () {
       const t = this;
       this.client.stubs.variable.variableControllerCreate?.onFirstCall().callsFake(async () => {
+        dayGate.call(t, [active(KILL)]);
         seed.call(t, { quests: [active(KILL, 1)] });
         throw Object.assign(new Error('Request failed with status code 409'), { status: 409 });
       });
