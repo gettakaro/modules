@@ -1,8 +1,8 @@
 import { data } from '@takaro/helpers';
-import { allHeists, resolveHeist, getSetting } from './heist-helpers.js';
+import { allHeists, resolveHeist, getSetting, normalizeConfig } from './heist-helpers.js';
 
 async function main() {
-  const cfg = data.module.userConfig;
+  const cfg = normalizeConfig(data.module.userConfig);
   const now = Date.now();
   const due = (await allHeists()).filter((h) => new Date(h.closesAt).getTime() <= now);
   if (!due.length) return;

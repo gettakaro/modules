@@ -16,7 +16,7 @@
         "type": "integer",
         "default": 100,
         "minimum": 1,
-        "maximum": 1000000000,
+        "maximum": 100000000,
         "description": "Smallest stake a heist can have. heist without an amount uses this."
       },
       "maxStake": {
@@ -24,7 +24,7 @@
         "type": "integer",
         "default": 2000,
         "minimum": 1,
-        "maximum": 1000000000,
+        "maximum": 100000000,
         "description": "Largest stake a heist can have. Every crew member pays the same stake."
       },
       "joinWindowMinutes": {

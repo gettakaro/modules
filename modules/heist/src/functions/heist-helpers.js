@@ -11,12 +11,14 @@ const COOLDOWN_KEY = 'heist_cooldown'; // player: cooldown after a heist
 const slotsKey = (id) => `heist_slots:${id}`; // server: crew size counter
 const closedKey = (id) => `heist_closed:${id}`; // server: the heist stopped taking members
 const runKey = (id) => `heist_run:${id}`; // server: one resolver at a time
+const ownerKey = (id) => `heist_owner:${id}`; // player: unique row, who settles this member (resolver or late joiner)
 const settleKey = (id) => `heist_settle:${id}`; // player: each member's money is settled exactly once
 const profitKey = (day) => `heist_profit:${day}`; // player: profit today, for the daily cap
 
 const MIN_MS = 60000;
 const DAY_MS = 24 * 60 * MIN_MS;
-const RUN_LOCK_MS = 2 * MIN_MS;
+// Longer than the slowest run (50 members, jail lookups), so two resolvers never overlap.
+const RUN_LOCK_MS = 10 * MIN_MS;
 const PAGE_SIZE = 100;
 
 export const PLAY_PERMISSION = 'HEIST_PLAY';
@@ -93,6 +95,16 @@ export function parseJson(raw) {
   } catch {
     return null;
   }
+}
+
+/** Config with sane combinations: minCrew never above maxCrew (else every heist would be called off). */
+export function normalizeConfig(cfg) {
+  return { ...cfg, minCrew: Math.min(cfg.minCrew, cfg.maxCrew) };
+}
+
+/** One chat line from admin text (targets): no line breaks. */
+export function oneLine(text) {
+  return fill(text, {});
 }
 
 /** Success chance in percent for a crew of `size`. */
@@ -251,19 +263,19 @@ export async function chargeStake(playerId, stake) {
   }
 }
 
-/** Pays a player, trying twice. Never throws: false (and a log line for an admin) when both tries fail. */
+/**
+ * Pays a player once. No blind retry: a call that failed on the way back may still have paid, and a
+ * retry would pay twice. Never throws: false (and a log line for an admin) when it fails.
+ */
 export async function payPlayer(playerId, amount, why) {
   if (!Number.isSafeInteger(amount) || amount <= 0) return true;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(data.gameServerId, playerId, { currency: amount });
-      return true;
-    } catch (err) {
-      console.error(`heist: paying ${amount} to ${playerId} (${why}) failed, try ${attempt + 1}: ${err?.message ?? err}`);
-    }
+  try {
+    await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(data.gameServerId, playerId, { currency: amount });
+    return true;
+  } catch (err) {
+    console.error(`heist: NOT PAID, check by hand: ${amount} to ${playerId} (${why}): ${err?.message ?? err}`);
+    return false;
   }
-  console.error(`heist: NOT PAID, fix by hand: ${amount} to ${playerId} (${why})`);
-  return false;
 }
 
 export async function addCrewRow(id, playerId, member) {
@@ -284,9 +296,36 @@ export async function createHeistRow(leaderId, heist) {
   return res.data.data;
 }
 
-/** Claims the right to settle one member's money. True for exactly one caller. */
-export async function claimSettle(id, playerId) {
-  return Boolean(await gate(settleKey(id), playerId, DAY_MS));
+function httpStatus(err) {
+  const status = err?.response?.status;
+  if (status) return status;
+  const m = /status code (\d{3})/.exec(String(err?.message ?? ''));
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Decides who settles a member: the resolver or the late joiner itself. The row is unique, so the
+ * first writer wins and keeps winning on reruns. True when `who` owns the member.
+ */
+export async function claimOwner(id, playerId, who) {
+  try {
+    await takaro.variable.variableControllerCreate({
+      key: ownerKey(id),
+      value: who,
+      expiresAt: new Date(Date.now() + DAY_MS).toISOString(),
+      ...scope(playerId),
+    });
+    return true;
+  } catch (err) {
+    if (httpStatus(err) !== 409) throw err;
+    const row = await findOne(ownerKey(id), playerId);
+    return Boolean(row) && row.value === who;
+  }
+}
+
+/** Claims the right to move one member's money. The row for exactly one caller, else null. */
+async function claimSettle(id, playerId) {
+  return gate(settleKey(id), playerId, DAY_MS);
 }
 
 /** After a member is settled: start their cooldown, then let them into a new crew. */
@@ -334,6 +373,16 @@ async function cappedProfit(playerId, profit, cfg) {
   return Math.max(0, Math.min(profit, cfg.dailyProfitCap - before));
 }
 
+/** Takes back profit that was counted but not paid. */
+async function uncountProfit(playerId, profit, cfg) {
+  if (profit <= 0 || !cfg.dailyProfitCap) return;
+  try {
+    await takeGate(profitKey(today()), playerId, 2 * DAY_MS, -profit);
+  } catch (err) {
+    console.log(`heist: could not take back ${profit} profit of ${playerId}: ${err?.message ?? err}`);
+  }
+}
+
 /**
  * Settles one member for the heist outcome. Must only be called after claimSettle() returned true.
  * Returns a short result for the summary.
@@ -345,6 +394,7 @@ async function settleMember(heist, member, outcome, cfg, ctx, jail) {
     const profit = await cappedProfit(member.playerId, fullProfit, cfg);
     const paid = await payPlayer(member.playerId, stake + profit, `heist ${heist.id} payout`);
     if (!paid) {
+      await uncountProfit(member.playerId, profit, cfg);
       await pmTo(member.gameId, 'Heist: paying your share failed. Please tell an admin.');
     } else if (profit < fullProfit) {
       await pmTo(
@@ -375,11 +425,12 @@ async function settleMember(heist, member, outcome, cfg, ctx, jail) {
 }
 
 /**
- * A player whose crew row was written after the heist closed: refund them here if the resolver
- * did not settle them. Exactly one of the two gets the settle claim.
+ * A player whose crew row was written after the heist closed: refund them here unless the resolver
+ * already counted them. Exactly one of the two owns the member.
  */
 export async function refundLateJoiner(heist, member, cfg) {
-  if (!(await claimSettle(heist.id, member.playerId))) return 'resolver';
+  if (!(await claimOwner(heist.id, member.playerId, 'joiner'))) return 'resolver';
+  if (!(await claimSettle(heist.id, member.playerId))) return 'refunded';
   const paid = await payPlayer(member.playerId, member.stake, `heist ${heist.id} late join refund`);
   await finishMember(member, cfg, false);
   return paid ? 'refunded' : 'refund-failed';
@@ -400,44 +451,71 @@ export async function resolveHeist(heist, cfg, ctx, { forceCancel = false } = {}
 
     const fresh = (await allHeists()).find((h) => h.id === heist.id);
     if (!fresh) return { gone: true };
-    const crew = await crewOf(heist.id);
+    const rows = await crewOf(heist.id);
 
+    // The crew is fixed once: only members the resolver owns count (a late joiner that owns itself refunds
+    // itself and does not count toward the crew size or the chance). Reruns reuse the stored crew.
     let outcome = fresh.outcome;
+    let crewIds = Array.isArray(fresh.crewIds) ? fresh.crewIds : null;
     let firstRun = false;
     if (!outcome) {
       firstRun = true;
+      const owned = [];
+      for (const m of rows) if (await claimOwner(heist.id, m.playerId, 'resolver')) owned.push(m);
       if (forceCancel) outcome = 'cancelled';
-      else if (crew.length < cfg.minCrew) outcome = 'short';
-      else outcome = Math.random() * 100 < successChance(cfg, crew.length) ? 'success' : 'fail';
+      else if (owned.length < cfg.minCrew) outcome = 'short';
+      else outcome = Math.random() * 100 < successChance(cfg, owned.length) ? 'success' : 'fail';
+      crewIds = owned.map((m) => m.playerId);
       await takaro.variable.variableControllerUpdate(fresh.row.id, {
-        value: JSON.stringify({ ...parseJson(fresh.row.value), outcome, crewSize: crew.length }),
+        value: JSON.stringify({ ...parseJson(fresh.row.value), outcome, crewSize: owned.length, crewIds }),
       });
     }
+    const inCrew = new Set(crewIds ?? rows.map((m) => m.playerId));
+    const crew = rows.filter((m) => inCrew.has(m.playerId));
 
     if (firstRun) {
       const names = crewNames(crew) || fresh.leaderName;
-      const vars = { crew: names, target: fresh.target };
+      const target = oneLine(fresh.target);
+      const vars = { crew: names, target };
       if (outcome === 'success') {
         await broadcast(fill(pick(cfg.successTexts, 'The crew ({crew}) robbed {target}!'), vars));
-        await broadcast(`Every member gets ${Math.floor(fresh.stake * cfg.payoutMultiplier)} ${ctx.currencyName} for a ${fresh.stake} stake.`);
+        const cap = cfg.dailyProfitCap ? ` Profit is capped at ${money(cfg.dailyProfitCap, ctx.currencyName)} per player per day.` : '';
+        await broadcast(`Every member gets ${Math.floor(fresh.stake * cfg.payoutMultiplier)} ${ctx.currencyName} for a ${fresh.stake} stake.${cap}`);
       } else if (outcome === 'fail') {
         await broadcast(fill(pick(cfg.failTexts, 'The heist on {target} failed. {crew} lost their stakes.'), vars));
       } else if (outcome === 'short') {
-        await broadcast(`The heist on ${fresh.target} is off: only ${crew.length} of ${cfg.minCrew} crew showed up. Every stake is refunded.`);
+        await broadcast(`The heist on ${target} is off: only ${crew.length} of ${cfg.minCrew} crew showed up. Every stake is refunded.`);
       } else {
-        await broadcast(`Staff called off the heist on ${fresh.target}. Every stake is refunded.`);
+        await broadcast(`Staff called off the heist on ${target}. Every stake is refunded.`);
       }
     }
 
     const settleAs = outcome === 'short' ? 'cancelled' : outcome;
     const jail = outcome === 'fail' && cfg.failJailMinutes > 0 ? await findJailInstallation() : null;
-    for (const member of crew) {
-      if (await claimSettle(heist.id, member.playerId)) {
-        await settleMember(fresh, member, settleAs, cfg, ctx, jail);
+    let retry = false;
+    for (const member of rows) {
+      let as = settleAs;
+      if (!inCrew.has(member.playerId)) {
+        // Joined after the crew was fixed. Refund it, unless the joiner owns (and refunds) itself.
+        if (!(await claimOwner(heist.id, member.playerId, 'resolver'))) continue;
+        as = 'cancelled';
+      }
+      const claim = await claimSettle(heist.id, member.playerId);
+      if (claim) {
+        try {
+          await settleMember(fresh, member, as, cfg, ctx, jail);
+        } catch (err) {
+          // Nothing was paid yet (payPlayer and the messages never throw): free the claim so the next run retries.
+          console.error(`heist: settling ${member.playerId} failed, retry next run: ${err?.message ?? err}`);
+          await deleteRow(claim);
+          retry = true;
+          continue;
+        }
       }
       // A called-off heist starts no cooldown: the crew can try again right away.
-      await finishMember(member, cfg, settleAs !== 'cancelled');
+      await finishMember(member, cfg, as !== 'cancelled');
     }
+    if (retry) return { outcome, crew: crew.length, retry: true };
 
     await deleteRow(fresh.row);
     // A called-off heist frees the server for the next one, but only if no newer heist holds the gate.

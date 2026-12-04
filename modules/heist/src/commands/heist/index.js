@@ -22,13 +22,15 @@ import {
   broadcast,
   findJailInstallation,
   isJailed,
+  normalizeConfig,
+  oneLine,
 } from './heist-helpers.js';
 
 const MIN_MS = 60000;
 
 async function main() {
   const { pog, player, module: mod } = data;
-  const cfg = mod.userConfig;
+  const cfg = normalizeConfig(mod.userConfig);
   requirePlay(pog);
   const { prefix, currencyName } = await loadContext();
   const now = Date.now();
@@ -38,7 +40,7 @@ async function main() {
   if (forming) {
     const crew = await crewOf(forming.id);
     throw new TakaroUserError(
-      `A heist on ${forming.target} is forming (${crew.length} crew: ${crewNames(crew)}). Stake ${money(forming.stake, currencyName)}. Join with ${prefix}joinheist within ${formatDuration(new Date(forming.closesAt).getTime() - now)}.`,
+      `A heist on ${oneLine(forming.target)} is forming (${crew.length} crew: ${crewNames(crew)}). Stake ${money(forming.stake, currencyName)}. Join with ${prefix}joinheist within ${formatDuration(new Date(forming.closesAt).getTime() - now)}.`,
     );
   }
 
@@ -83,7 +85,7 @@ async function main() {
   }
 
   const id = `${now.toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`;
-  const target = pick(cfg.targets, 'the bank');
+  const target = oneLine(pick(cfg.targets, 'the bank'));
   const closesAt = new Date(now + cfg.joinWindowMinutes * MIN_MS).toISOString();
   let crewRow = null;
   try {

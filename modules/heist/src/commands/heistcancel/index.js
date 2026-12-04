@@ -1,5 +1,5 @@
 import { data, checkPermission, TakaroUserError } from '@takaro/helpers';
-import { allHeists, resolveHeist, getSetting, MANAGE_PERMISSION } from './heist-helpers.js';
+import { allHeists, resolveHeist, getSetting, normalizeConfig, MANAGE_PERMISSION } from './heist-helpers.js';
 
 async function main() {
   const { pog, module: mod } = data;
@@ -12,7 +12,7 @@ async function main() {
   const ctx = { currencyName: await getSetting('currencyName', 'coins') };
   let cancelled = 0;
   for (const heist of open) {
-    const result = await resolveHeist(heist, mod.userConfig, ctx, { forceCancel: true });
+    const result = await resolveHeist(heist, normalizeConfig(mod.userConfig), ctx, { forceCancel: true });
     if (result.outcome === 'cancelled') cancelled++;
     else console.log(`heist: cancel of ${heist.id} -> ${JSON.stringify(result)}`);
   }

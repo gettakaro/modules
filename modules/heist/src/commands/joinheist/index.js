@@ -20,11 +20,13 @@ import {
   broadcast,
   findJailInstallation,
   isJailed,
+  normalizeConfig,
+  oneLine,
 } from './heist-helpers.js';
 
 async function main() {
   const { pog, player, module: mod } = data;
-  const cfg = mod.userConfig;
+  const cfg = normalizeConfig(mod.userConfig);
   requirePlay(pog);
   const { prefix, currencyName } = await loadContext();
   const now = Date.now();
@@ -32,6 +34,7 @@ async function main() {
   const heist = await joinableHeist(now);
   if (!heist) throw new TakaroUserError(`No heist is forming right now. Plan one with ${prefix}heist [stake].`);
   const stake = heist.stake;
+  const target = oneLine(heist.target);
 
   const jail = await findJailInstallation();
   if (await isJailed(jail, pog.playerId)) throw new TakaroUserError('You are in jail. No heists until you are released.');
@@ -73,18 +76,25 @@ async function main() {
 
   // The heist may have closed while we joined. Then the resolver may not have seen us: refund ourselves,
   // unless the resolver already settled us (exactly one of us gets the settle claim).
-  if (await isClosed(heist.id)) {
+  let closed = true;
+  try {
+    closed = await isClosed(heist.id);
+  } catch (err) {
+    // Unknown: act as if closed. The owner claim keeps the resolver and us from both settling.
+    console.log(`heist: could not check if ${heist.id} closed: ${err?.message ?? err}`);
+  }
+  if (closed) {
     const late = await refundLateJoiner(heist, { ...member, row, playerId: pog.playerId }, cfg);
     if (late === 'refunded') throw new TakaroUserError('Too late: the heist just started without you. Your stake is refunded.');
     if (late === 'refund-failed') throw new TakaroUserError('Too late: the heist just started without you, and the refund failed. Please tell an admin.');
-    await pog.pm(`You made it into the heist on ${heist.target} at the last second.`);
+    await pog.pm(`You made it into the heist on ${target} at the last second.`);
     return;
   }
 
   const crew = await crewOf(heist.id);
-  await pog.pm(`You joined the heist on ${heist.target} and paid ${money(stake, currencyName)}.`);
+  await pog.pm(`You joined the heist on ${target} and paid ${money(stake, currencyName)}.`);
   await broadcast(
-    `${player.name} joins the heist on ${heist.target}. Crew (${crew.length}): ${crewNames(crew)}. Success chance: ${successChance(cfg, crew.length)}%.`,
+    `${player.name} joins the heist on ${target}. Crew (${crew.length}): ${crewNames(crew)}. Success chance: ${successChance(cfg, crew.length)}%.`,
   );
 }
 

@@ -360,7 +360,7 @@ const tests = [
       for (const m of crewOf3(this)) expect(balance(this, m)).to.equal(1180);
       expect(broadcasts(this)).to.deep.equal([
         'The crew (Ann, Bob, Cid) cracked the vault at the city bank and got away clean!',
-        'Every member gets 180 test coin for a 100 stake.',
+        'Every member gets 180 test coin for a 100 stake. Profit is capped at 5,000 test coin per player per day.',
       ]);
       expect(this.pms()).to.deep.equal(['Heist: your share is 180 test coin (stake 100 test coin back plus 80 test coin).']);
       expect(rows(this, 'heist_cooldown')).to.have.length(3);
@@ -455,7 +455,7 @@ const tests = [
     name: 'a rerun after a crash keeps the stored outcome and never pays a settled member again',
     random: [0.99, 0],
     test: async function () {
-      const id = seedHeist(this, crewOf3(this), 100, { outcome: 'success', crewSize: 3 });
+      const id = seedHeist(this, crewOf3(this), 100, { outcome: 'success', crewSize: 3, crewIds: crewOf3(this).map((m: any) => m.pog.playerId) });
       // Ann was already paid by the crashed run.
       this.variables.insert({ key: `heist_settle:${id}`, value: '1', expiresAt: iso(1440), gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: this.pog.playerId });
       await this.runCronJob('heist-tick');
@@ -482,6 +482,129 @@ const tests = [
       expect(balance(this, this.otherPlayers[0])).to.equal(1080);
       await fails(this, this.otherPlayers[0], 'heist', 'Lie low for a while. You can do another heist in 30m.');
       await fails(this, this.otherPlayers[1], 'heist', 'The police are still on alert. The next heist can start in 17m.');
+    },
+  }),
+
+  // ---------------- review fixes: money safety ----------------
+  createModuleTest({
+    ...THREE,
+    name: 'a failed payout is not retried blindly (a lost reply must not pay twice) and its profit is not counted',
+    random: [0.1, 0],
+    test: async function () {
+      seedHeist(this, crewOf3(this), 100);
+      const add = this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!;
+      add.withArgs(this.gameServerId, this.otherPlayers[0].pog.playerId).rejects(new Error('timeout of 10000ms exceeded'));
+      const r = await this.runCronJob('heist-tick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(add.withArgs(this.gameServerId, this.otherPlayers[0].pog.playerId).callCount).to.equal(1);
+      expect(balance(this, me(this))).to.equal(1180);
+      expect(balance(this, this.otherPlayers[1])).to.equal(1180);
+      const profit = this.variables.all.find((v) => v.key === 'heist_profit:2026-12-04' && v.playerId === this.otherPlayers[0].pog.playerId);
+      expect(Number(profit?.value ?? 0)).to.equal(0);
+      // a rerun never pays the failed member again (an admin fixes it by hand)
+      await this.runCronJob('heist-tick');
+      expect(add.callCount).to.equal(3);
+    },
+  }),
+
+  createModuleTest({
+    ...THREE,
+    name: 'an error before paying a member keeps them for the next run, which pays everybody exactly once',
+    random: [0.1, 0],
+    test: async function () {
+      seedHeist(this, crewOf3(this), 100);
+      const inc = this.client.stubs.variable.variableControllerIncrement!;
+      // calls: run lock, closed, Ann settle, Ann profit, Bob settle, Bob profit <- fails
+      inc.onCall(5).rejects(new Error('Request failed with status code 500'));
+      const first = await this.runCronJob('heist-tick');
+      expect(inc.getCall(5).args[0]).to.include({ key: 'heist_profit:2026-12-04', playerId: this.otherPlayers[0].pog.playerId });
+      expect(first.success, JSON.stringify(first.logs)).to.be.true;
+      expect(balance(this, me(this))).to.equal(1180);
+      expect(balance(this, this.otherPlayers[0])).to.equal(1000);
+      expect(rows(this, 'heist_open')).to.have.length(1);
+      expect(rowsLike(this, 'heist_crew:').map((r) => r.playerId)).to.deep.equal([this.otherPlayers[0].pog.playerId]);
+      await this.runCronJob('heist-tick');
+      await this.runCronJob('heist-tick');
+      for (const m of crewOf3(this)) expect(balance(this, m)).to.equal(1180);
+      expect(rows(this, 'heist_open')).to.have.length(0);
+      expect(broadcasts(this)).to.have.length(2);
+    },
+  }),
+
+  createModuleTest({
+    ...THREE,
+    name: 'a late joiner that refunds itself does not count toward the crew size',
+    random: [0, 0],
+    test: async function () {
+      const id = seedHeist(this, [me(this), this.otherPlayers[0]], 100);
+      // Bob's row slipped in after the close, and his joinheist already took ownership to refund himself.
+      this.variables.insert({ key: `heist_owner:${id}`, value: 'joiner', expiresAt: iso(1440), gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: this.otherPlayers[0].pog.playerId });
+      const r = await this.runCronJob('heist-tick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(broadcasts(this)).to.deep.equal(['The heist on the city bank is off: only 1 of 2 crew showed up. Every stake is refunded.']);
+      expect(balance(this, me(this))).to.equal(1100);
+      // the resolver leaves Bob to his own refund
+      expect(balance(this, this.otherPlayers[0])).to.equal(1000);
+      expect(rows(this, 'heist_open')).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    ...THREE,
+    name: 'a crew row that shows up after the crew was fixed is refunded once, never paid as crew',
+    random: [0.1, 0],
+    test: async function () {
+      const two = [me(this), this.otherPlayers[0]];
+      seedHeist(this, crewOf3(this), 100, { outcome: 'success', crewSize: 2, crewIds: two.map((m: any) => m.pog.playerId) });
+      await this.runCronJob('heist-tick');
+      await this.runCronJob('heist-tick');
+      for (const m of two) expect(balance(this, m)).to.equal(1180);
+      expect(balance(this, this.otherPlayers[1])).to.equal(1100);
+      expect(rowsLike(this, 'heist_crew:')).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    ...THREE,
+    name: 'joining right as the cron resolves: a member the resolver already owns is paid once, not refunded',
+    random: [0, 0.1, 0],
+    test: async function () {
+      await ok(this, me(this), 'heist', { stake: 100 });
+      const row = rows(this, 'heist_open')[0]!;
+      const id = JSON.parse(row.value).id;
+      // The resolver closed the heist and already counted Bob while his join was still running.
+      this.variables.insert({ key: `heist_closed:${id}`, value: '1', expiresAt: iso(1440), gameServerId: this.gameServerId, moduleId: this.moduleId });
+      this.variables.insert({ key: `heist_owner:${id}`, value: 'resolver', expiresAt: iso(1440), gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: this.otherPlayers[0].pog.playerId });
+      await ok(this, this.otherPlayers[0], 'joinheist');
+      expect(balance(this, this.otherPlayers[0])).to.equal(900);
+      row.value = JSON.stringify({ ...JSON.parse(row.value), closesAt: iso(-1) });
+      await this.runCronJob('heist-tick');
+      await this.runCronJob('heist-tick');
+      expect(balance(this, me(this))).to.equal(1080);
+      expect(balance(this, this.otherPlayers[0])).to.equal(1080);
+      expect(rowsLike(this, 'heist_crew:')).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    ...THREE,
+    name: 'minCrew above maxCrew is clamped, so a full crew is not called off',
+    userConfig: { minCrew: 5, maxCrew: 3 },
+    random: [0.1, 0],
+    test: async function () {
+      seedHeist(this, crewOf3(this), 100);
+      await this.runCronJob('heist-tick');
+      for (const m of crewOf3(this)) expect(balance(this, m)).to.equal(1180);
+    },
+  }),
+
+  createModuleTest({
+    ...THREE,
+    name: 'a target with a line break goes to chat as one line',
+    userConfig: { targets: ['the bank\nvault'] },
+    test: async function () {
+      await ok(this, me(this), 'heist', { stake: 100 });
+      expect(broadcasts(this)[0]).to.equal('Ann is planning a heist on the bank vault! Stake: 100 test coin.');
     },
   }),
 
