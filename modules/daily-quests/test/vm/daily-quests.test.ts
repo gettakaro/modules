@@ -53,7 +53,7 @@ function seed(this: any, state: Record<string, unknown>, playerId?: string) {
 function dayGate(this: any, quests: unknown[], playerId?: string) {
   this.variables.insert({
     key: `dq_day:${TODAY}`,
-    value: JSON.stringify(quests),
+    value: JSON.stringify({ token: 'other-handler', quests }),
     gameServerId: this.gameServerId,
     moduleId: this.moduleId,
     playerId: playerId ?? this.pog.playerId,
@@ -332,7 +332,7 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'an unclear payout pays nothing now, reopens the quest and pays on the next progress',
+    name: 'an unclear payout pays nothing, never twice, and sends the player to an admin',
     module: MODULE,
     now: NOW,
     currency: 0,
@@ -346,16 +346,36 @@ const tests = [
     test: async function () {
       await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
-      let state = stateOf(this, this.pog.playerId);
-      expect(state.quests[0].done).to.be.false;
-      expect(state.quests[0].progress).to.equal(3);
+      const state = stateOf(this, this.pog.playerId);
+      expect(state.quests[0].done).to.be.true;
       expect(state.ignoreCredits).to.deep.equal([]);
-      expect(this.pms().some((m: string) => m.includes('could not be paid right now'))).to.be.true;
+      expect(this.pms()).to.include('Quest complete: Kill 4 zombies! The reward could not be paid. Ask an admin.');
+    },
+  }),
 
+  createModuleTest({
+    name: 'a retry that hits its own timed-out row (409) still pays once',
+    module: MODULE,
+    now: NOW,
+    currency: 0,
+    userConfig: { quests: [KILL, PLAY] },
+    setup: function () {
+      seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
+      const t = this;
+      let pending: any = null;
+      // Attempt 0 times out; the row lands after our read-back, so attempt 1 gets a 409 from our own row.
+      this.client.stubs.variable.variableControllerCreate?.onCall(0).callsFake(async (body: any) => {
+        pending = body;
+        throw new Error('timeout of 10000ms exceeded');
+      });
+      this.client.stubs.variable.variableControllerCreate?.onCall(1).callsFake(async () => {
+        t.variables.insert({ ...pending });
+        throw Object.assign(new Error('Request failed with status code 409'), { status: 409 });
+      });
+    },
+    test: async function () {
       await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
-      state = stateOf(this, this.pog.playerId);
-      expect(state.quests[0].done).to.be.true;
     },
   }),
 
@@ -400,19 +420,19 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'a day gate that cannot be created (e.g. variable quota full) still hands out quests',
+    name: 'a day gate that cannot be created fails the run instead of risking two quest sets',
     module: MODULE,
     now: NOW,
     userConfig: { quests: [KILL] },
     setup: function () {
-      this.client.stubs.variable.variableControllerCreate?.onFirstCall().rejects(
-        Object.assign(new Error('Request failed with status code 400'), { status: 400 }),
-      );
+      const err = Object.assign(new Error('Request failed with status code 400'), { status: 400 });
+      this.client.stubs.variable.variableControllerCreate?.onCall(0).rejects(err);
+      this.client.stubs.variable.variableControllerCreate?.onCall(1).rejects(err);
     },
     test: async function () {
       const result = await this.runCommand('quests');
-      expect(result.success, JSON.stringify(result.logs)).to.be.true;
-      expect(stateOf(this, this.pog.playerId).quests.map((q: { id: string }) => q.id)).to.deep.equal(['kill-zombies']);
+      expect(result.success).to.be.false;
+      expect(this.variables.all.filter((r) => r.key === STATE_KEY)).to.have.length(0);
     },
   }),
 
