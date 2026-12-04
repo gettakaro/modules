@@ -1,5 +1,5 @@
 import { data, takaro } from '@takaro/helpers';
-import { createContext, ensureToday, saveState, questLines, getSetting } from './quest-helpers.js';
+import { createContext, ensureToday, questLines, getSetting } from './quest-helpers.js';
 
 async function main() {
   const ctx = createContext(data);
@@ -23,7 +23,6 @@ async function main() {
     try {
       const record = await ensureToday(ctx, pog.playerId);
       if (!record.fresh) continue;
-      await saveState(ctx, pog.playerId, record);
       assigned++;
       if (ctx.config.announceNewQuests === false) continue;
       const lines = await questLines(ctx, record.state);

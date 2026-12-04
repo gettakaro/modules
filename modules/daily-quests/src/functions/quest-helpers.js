@@ -1,6 +1,9 @@
 import { takaro, checkPermission } from '@takaro/helpers';
 
 export const STATE_KEY = 'dq_state';
+export const PAID_KEY_PREFIX = 'dq_paid:';
+export const BONUS_KEY_PREFIX = 'dq_bonus:';
+export const DAY_KEY_PREFIX = 'dq_day:';
 export const QUEST_TYPES = ['kill', 'death', 'playtime', 'shop', 'currency', 'chat', 'command'];
 // A playtime tick only counts when the previous one is this recent; longer gaps mean the player was away.
 export const MAX_TICK_GAP_MS = 15 * 60 * 1000;
@@ -167,7 +170,13 @@ export async function eligibleQuests(ctx) {
       Number(q.target) > 0,
   );
   const out = [];
+  const seen = new Set();
   for (const q of pool) {
+    // A quest's id names its payout gate, so two quests with one id would share one payout.
+    if (seen.has(q.id)) {
+      console.log(`daily-quests: skipping quest ${q.id}, another quest already uses this id`);
+      continue;
+    }
     if (q.type === 'command') {
       const wanted = splitList(q.filter);
       if (wanted.length === 0) continue;
@@ -177,6 +186,7 @@ export async function eligibleQuests(ctx) {
         continue;
       }
     }
+    seen.add(q.id);
     out.push(q);
   }
   return out;
@@ -241,7 +251,7 @@ export async function rerollsPerDayFor(ctx, playerId) {
 
 /**
  * Loads the player's state and hands out today's quests when the stored day is stale.
- * Returns the record plus `fresh` (true when quests were just assigned). The caller saves.
+ * Returns the record plus `fresh` (true when quests were just assigned). A new day is saved here.
  */
 export async function ensureToday(ctx, playerId) {
   const record = await loadState(ctx, playerId);
@@ -252,17 +262,135 @@ export async function ensureToday(ctx, playerId) {
   }
   const pool = await eligibleQuests(ctx);
   const count = await questsPerDayFor(ctx, playerId);
-  const quests = pickQuests(pool, count).map(snapshot);
+  const day = await claimDay(ctx, playerId, today, pickQuests(pool, count).map(snapshot));
   record.state = {
     day: today,
-    quests,
+    quests: day.quests,
     rerollsUsed: 0,
     bonusPaid: false,
-    lastTick: quests.some((q) => q.type === 'playtime') ? ctx.now.toISOString() : null,
+    lastTick: day.quests.some((q) => q.type === 'playtime') ? ctx.now.toISOString() : null,
     ignoreCredits: [],
   };
-  record.fresh = true;
+  // `fresh` only means "announce the new quests": only the handler that won the day gate announces.
+  record.fresh = day.won;
+  if (!day.won) {
+    // The winner may have saved its state already: use it, so its progress is kept.
+    const stored = await loadState(ctx, playerId);
+    if (stored.state && stored.state.day === today) {
+      stored.fresh = false;
+      return stored;
+    }
+    record.variableId = stored.variableId;
+  }
+  try {
+    await saveState(ctx, playerId, record);
+  } catch (err) {
+    // A first-ever state row is created; a racing handler can create it first (409).
+    if (httpStatus(err) !== 409 || record.variableId) throw err;
+    const stored = await loadState(ctx, playerId);
+    if (!stored.variableId) throw err;
+    if (stored.state && stored.state.day === today) {
+      stored.fresh = record.fresh; // the day-gate winner still announces
+      return stored;
+    }
+    record.variableId = stored.variableId;
+    await saveState(ctx, playerId, record);
+  }
   return record;
+}
+
+/** Rows that only matter for a day or two expire by themselves (gates, never state). */
+// A gate must outlive its quest day (24h, longer only if resetHourUtc changes mid-day); short-lived rows
+// keep the domain's variable quota free.
+const GATE_TTL_MS = 48 * 3600 * 1000;
+
+async function createGate(ctx, playerId, key, value) {
+  try {
+    await takaro.variable.variableControllerCreate({
+      key,
+      value,
+      gameServerId: ctx.gameServerId,
+      moduleId: ctx.moduleId,
+      playerId,
+      expiresAt: new Date(ctx.now.getTime() + GATE_TTL_MS).toISOString(),
+    });
+    return true;
+  } catch (err) {
+    if (httpStatus(err) === 409) return false;
+    throw err;
+  }
+}
+
+/**
+ * One quest set per player per day. Several handlers can start the same player's day together (one chat
+ * line fires the chat hook and the command; the reset cron runs while a kill hook fires). The first to
+ * create `dq_day:<day>` wins and its quests are the day's quests; the others adopt them.
+ */
+async function claimDay(ctx, playerId, today, quests) {
+  const key = `${DAY_KEY_PREFIX}${today}`;
+  const token = `${ctx.now.getTime()}-${Math.random().toString(36).slice(2)}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let created = false;
+    try {
+      created = await createGate(ctx, playerId, key, JSON.stringify({ token, quests }));
+    } catch (err) {
+      // Unclear (timeout, quota): only go on with the quests the stored gate holds, never with our own pick.
+      console.error(`daily-quests: day gate ${key} for ${playerId} failed: ${err}`);
+    }
+    if (created) return { won: true, quests };
+    const res = await takaro.variable.variableControllerSearch({
+      filters: { key: [key], gameServerId: [ctx.gameServerId], moduleId: [ctx.moduleId], playerId: [playerId] },
+    });
+    const row = res.data.data[0];
+    if (!row) continue; // not there (failed, or expired between create and read): try again
+    const stored = JSON.parse(row.value);
+    return { won: stored.token === token, quests: stored.quests };
+  }
+  throw new Error(`daily-quests: could not settle the quests of ${today} for ${playerId}`);
+}
+
+/**
+ * Atomic once-per-day gate for one payout. Creating the row is the gate: of several handlers that finish
+ * the same quest (each from its own copy of the state) only one creates it. The day is in the key, so
+ * old rows are never reused or deleted; they expire by themselves. The row holds a token of the claim,
+ * so after an unclear create (timeout) reading it back tells whether this claim won.
+ * Returns 'won', 'paid' (another handler has it) or 'unclear' (pay nothing: never risk paying twice).
+ */
+async function claimPayout(ctx, playerId, key) {
+  const token = `${ctx.now.getTime()}-${Math.random().toString(36).slice(2)}`;
+  let failedBefore = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (await createGate(ctx, playerId, key, token)) return 'won';
+      // A 409 right after our own failed create can be our own row: read it back below.
+      if (!failedBefore) return 'paid';
+    } catch (err) {
+      failedBefore = true;
+      console.error(`daily-quests: payout gate ${key} for ${playerId} failed (attempt ${attempt + 1}): ${err}`);
+    }
+    try {
+      const res = await takaro.variable.variableControllerSearch({
+        filters: { key: [key], gameServerId: [ctx.gameServerId], moduleId: [ctx.moduleId], playerId: [playerId] },
+      });
+      const row = res.data.data[0];
+      if (row) return row.value === token ? 'won' : 'paid';
+    } catch (err) {
+      console.error(`daily-quests: could not read payout gate ${key} for ${playerId}: ${err}`);
+      return 'unclear';
+    }
+  }
+  return 'unclear';
+}
+
+function hasReward(quest) {
+  return quest.rewardCurrency > 0 || (quest.rewardItems || []).some((r) => r && r.item);
+}
+
+function httpStatus(err) {
+  const status = err && (err.status ?? (err.response && err.response.status));
+  if (status) return Number(status);
+  const match = /status code (\d{3})/.exec(String(err && err.message));
+  return match ? Number(match[1]) : null;
 }
 
 // ---------- texts ----------
@@ -329,6 +457,9 @@ async function payQuest(ctx, playerId, quest) {
       });
       got.push(`${quest.rewardCurrency} ${currencyName}`);
     } catch (err) {
+      // Only a clear refusal (4xx) surely paid nothing; after a timeout the money may have landed.
+      const status = httpStatus(err);
+      got.currencyRefused = status >= 400 && status < 500;
       console.error(`daily-quests: currency reward failed for ${playerId}: ${err}`);
       await pm(ctx, playerId, `Could not pay ${quest.rewardCurrency} ${currencyName} (is the economy enabled?). Ask an admin.`);
     }
@@ -401,20 +532,61 @@ export async function trackProgress(ctx, playerId, type, amount, matches = () =>
   state.ignoreCredits = state.ignoreCredits.slice(-20);
 
   if (!record.fresh && !progressed && !options.dirty) return false;
-  // Persist before paying, so a failure or a racing event can never pay the same quest twice.
-  await saveState(ctx, playerId, record);
+  // Persist before paying; claimPayout makes sure a racing event can never pay the same quest twice.
+  if (progressed || options.dirty) await saveState(ctx, playerId, record);
 
   if (record.fresh) {
     const prefix = await getSetting(ctx, 'commandPrefix', '/');
     await pm(ctx, playerId, `New daily quests are ready! Type ${prefix}quests to see them.`);
   }
   for (const message of messages) await pm(ctx, playerId, message);
+  // Our own payouts that are surely not made must come out of ignoreCredits again, or a real earning of
+  // the same amount would not count toward a currency quest. A claim another handler won keeps its
+  // credit (that handler pays it); an unclear claim pays nothing and the player is sent to an admin.
+  const notPaid = [];
   for (const quest of completed) {
+    if (!hasReward(quest)) {
+      await pm(ctx, playerId, `Quest complete: ${await describeQuest(ctx, quest)}!`);
+      continue;
+    }
+    // Slot index + id: a state from 1.0.0 can hold two quests with one id.
+    const slot = state.quests.indexOf(quest);
+    const claim = await claimPayout(ctx, playerId, `${PAID_KEY_PREFIX}${state.day}:${slot}:${quest.id}`);
+    if (claim === 'paid') {
+      await pm(ctx, playerId, `Quest complete: ${await describeQuest(ctx, quest)}! (reward already paid today)`);
+      continue;
+    }
+    if (claim === 'unclear') {
+      // Its credit stays in ignoreCredits: another handler may be paying it right now.
+      console.error(`daily-quests: UNPAID quest ${quest.id} on ${state.day} for player ${playerId} (claim unclear)`);
+      await pm(ctx, playerId, `Quest complete: ${await describeQuest(ctx, quest)}! The reward could not be paid. Ask an admin.`);
+      continue;
+    }
     const got = await payQuest(ctx, playerId, quest);
+    if (quest.rewardCurrency > 0 && got.currencyRefused) notPaid.push(quest.rewardCurrency);
     const suffix = got.length ? ` Reward: ${got.join(', ')}.` : '';
     await pm(ctx, playerId, `Quest complete: ${await describeQuest(ctx, quest)}!${suffix}`);
   }
+  let bonusClaim = 'none';
   if (payBonus) {
+    bonusClaim = bonus > 0 ? await claimPayout(ctx, playerId, `${BONUS_KEY_PREFIX}${state.day}`) : 'won';
+    if (bonusClaim === 'unclear') {
+      console.error(`daily-quests: UNPAID bonus on ${state.day} for player ${playerId} (claim unclear)`);
+      await pm(ctx, playerId, 'All daily quests done! The bonus could not be paid. Ask an admin.');
+    }
+  }
+  if (notPaid.length > 0) {
+    for (const amount of notPaid) {
+      const idx = state.ignoreCredits.lastIndexOf(amount);
+      if (idx !== -1) state.ignoreCredits.splice(idx, 1);
+    }
+    try {
+      await saveState(ctx, playerId, record);
+    } catch (err) {
+      console.error(`daily-quests: could not save ignoreCredits for ${playerId}: ${err}`);
+    }
+  }
+  if (bonusClaim === 'won') {
     let bonusText = '';
     if (bonus > 0) {
       try {
@@ -423,7 +595,8 @@ export async function trackProgress(ctx, playerId, type, amount, matches = () =>
         });
         bonusText = ` Bonus: ${bonus} ${await getSetting(ctx, 'currencyName', 'coins')}.`;
       } catch (err) {
-        console.error(`daily-quests: bonus failed for ${playerId}: ${err}`);
+        console.error(`daily-quests: UNPAID bonus for ${playerId}: ${err}`);
+        bonusText = ' The bonus could not be paid. Ask an admin.';
       }
     }
     await pm(ctx, playerId, `All daily quests done!${bonusText} New quests after the daily reset.`);

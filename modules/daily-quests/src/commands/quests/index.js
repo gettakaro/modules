@@ -2,7 +2,6 @@ import { data } from '@takaro/helpers';
 import {
   createContext,
   ensureToday,
-  saveState,
   questLines,
   getSetting,
   msUntilReset,
@@ -15,7 +14,6 @@ async function main() {
   const ctx = createContext(data);
   const playerId = data.player.id;
   const record = await ensureToday(ctx, playerId);
-  if (record.fresh) await saveState(ctx, playerId, record);
 
   const state = record.state;
   const reset = formatDuration(msUntilReset(ctx.now, ctx.config.resetHourUtc));
