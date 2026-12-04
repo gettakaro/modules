@@ -5,8 +5,7 @@ import {
   formatDuration,
   getContext,
   hasKit,
-  kitClaimed,
-  kitWindow,
+  kitReadyAt,
   periodLabel,
   playerTier,
 } from './perks-helpers.js';
@@ -27,9 +26,9 @@ async function main() {
   if (hasKit(tier, ctx.economyOn)) {
     await pog.pm(`Kit ${periodLabel(tier.kitPeriodDays)}: ${await describeKit(tier, ctx)}.`);
     const nowMs = Date.now();
-    const window = kitWindow(tier, nowMs);
-    if (await kitClaimed(window, gameServerId, mod.moduleId, pog.playerId)) {
-      await pog.pm(`Next kit in ${formatDuration(window.endsAtMs - nowMs)}.`);
+    const readyAt = await kitReadyAt(tier, gameServerId, mod.moduleId, pog.playerId, nowMs);
+    if (readyAt) {
+      await pog.pm(`Next kit in ${formatDuration(readyAt - nowMs)}.`);
     } else {
       await pog.pm(`Your kit is ready: type ${ctx.prefix}perkkit to claim it.`);
     }

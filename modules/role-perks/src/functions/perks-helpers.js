@@ -22,9 +22,11 @@ function cleanItems(list) {
     .filter((i) => i && typeof i.item === 'string' && i.item.trim() !== '')
     .map((i) => ({
       item: i.item,
-      amount: int(i.amount, 1, 1, MAX_ITEM_AMOUNT),
+      // Empty amount = 1. An amount below 1 switches the row off.
+      amount: i.amount === undefined || i.amount === null || i.amount === '' ? 1 : int(i.amount, 0, 0, MAX_ITEM_AMOUNT),
       quality: i.quality === undefined || i.quality === null ? '' : String(i.quality),
-    }));
+    }))
+    .filter((i) => i.amount >= 1);
 }
 
 /** The configured tiers, cleaned up and sorted from low to high. A duplicate tier number keeps its first row. */
@@ -76,14 +78,17 @@ export function hasKit(tier, economyOn) {
 
 // ---------- kit periods ----------
 
-/** Fixed blocks of kitPeriodDays (UTC). The key holds the period length, so tiers with the same period share one claim. */
-export function kitWindow(tier, nowMs) {
-  const periodMs = tier.kitPeriodDays * DAY_MS;
-  const index = Math.floor(nowMs / periodMs);
-  return {
-    key: `${KIT_PREFIX}p${tier.kitPeriodDays}_${index}`,
-    endsAtMs: (index + 1) * periodMs,
-  };
+/**
+ * One claim row per player holds the time of the last claim. Periods are rolling: the next kit is
+ * ready kitPeriodDays after the last claim, using the period of the player's tier now. One row for
+ * all tiers means a tier change never opens an extra claim.
+ */
+const CLAIM_KEY = `${KIT_PREFIX}claim`;
+const CLAIM_ATTEMPTS = 3;
+
+function readyAtOf(row, tier) {
+  const at = Number(row.value);
+  return Number.isFinite(at) ? at + tier.kitPeriodDays * DAY_MS : 0;
 }
 
 export function formatDuration(ms) {
@@ -110,30 +115,46 @@ export async function findVariable(key, gameServerId, moduleId, playerId) {
   return res.data.data[0] ?? null;
 }
 
-export async function kitClaimed(window, gameServerId, moduleId, playerId) {
-  return (await findVariable(window.key, gameServerId, moduleId, playerId)) !== null;
+/** When the player's next kit is ready (ms), or null when it is ready now. */
+export async function kitReadyAt(tier, gameServerId, moduleId, playerId, nowMs) {
+  const row = await findVariable(CLAIM_KEY, gameServerId, moduleId, playerId);
+  if (!row) return null;
+  const readyAt = readyAtOf(row, tier);
+  return nowMs >= readyAt ? null : readyAt;
 }
 
 /**
- * Claims the kit of this period atomically: the key is unique per player, so of several commands at
- * the same time only one creates it (the others get a 409). Returns the claim id, or null when taken.
+ * Claims the kit atomically. Creating the claim row is the only gate: the key is unique per player,
+ * so of several commands at the same time only one creates it (the others get a 409). An old claim
+ * whose period is over is deleted by its own id first; a racer that deleted the same old row still
+ * loses on the create. Returns { claimId } on success, else { claimId: null, readyAtMs } (readyAtMs
+ * is null when another claim is in progress).
  */
-export async function claimKit(window, gameServerId, moduleId, playerId, nowMs) {
-  try {
-    const res = await takaro.variable.variableControllerCreate({
-      key: window.key,
-      value: String(nowMs),
-      gameServerId,
-      moduleId,
-      playerId,
-      // Old claims clean themselves up a day after their period ended.
-      expiresAt: new Date(window.endsAtMs + DAY_MS).toISOString(),
-    });
-    return res.data.data.id;
-  } catch (err) {
-    if (httpStatus(err) === 409) return null;
-    throw err;
+export async function claimKit(tier, gameServerId, moduleId, playerId, nowMs) {
+  for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
+    try {
+      const res = await takaro.variable.variableControllerCreate({
+        key: CLAIM_KEY,
+        value: String(nowMs),
+        gameServerId,
+        moduleId,
+        playerId,
+      });
+      return { claimId: res.data.data.id };
+    } catch (err) {
+      if (httpStatus(err) !== 409) throw err;
+    }
+    const row = await findVariable(CLAIM_KEY, gameServerId, moduleId, playerId);
+    if (!row) continue;
+    const readyAt = readyAtOf(row, tier);
+    if (nowMs < readyAt) return { claimId: null, readyAtMs: readyAt };
+    try {
+      await takaro.variable.variableControllerDelete(row.id);
+    } catch (err) {
+      if (httpStatus(err) !== 404) throw err;
+    }
   }
+  return { claimId: null, readyAtMs: null };
 }
 
 export async function releaseClaim(claimId) {
@@ -148,14 +169,21 @@ export async function releaseClaim(claimId) {
 
 // ---------- paying ----------
 
+/** A 4xx answer (not a timeout or rate limit) means the call was refused, so nothing was given. */
+function wasRefused(err) {
+  const status = httpStatus(err);
+  return status !== null && status >= 400 && status < 500 && status !== 408;
+}
+
 async function balanceOf(gameServerId, playerId) {
   const res = await takaro.playerOnGameserver.playerOnGameServerControllerGetOne(gameServerId, playerId);
   return Number(res.data.data.currency) || 0;
 }
 
 /**
- * Pays currency. Returns true | false | 'unknown'. When the call fails the balance is read again:
- * a timeout can still have paid, and "not paid" would then let the player claim twice.
+ * Pays currency. Returns true | false | 'unknown'. false only when the API refused the call (4xx):
+ * a timeout or 5xx can still have paid, and "not paid" would then let the player claim twice. The
+ * balance is read again only to confirm a payment, never to prove that none happened.
  */
 export async function payCurrency(gameServerId, playerId, amount) {
   let before = null;
@@ -169,18 +197,27 @@ export async function payCurrency(gameServerId, playerId, amount) {
     return true;
   } catch (err) {
     console.error(`role-perks: add currency to ${playerId} failed: ${err}`);
-    if (before === null) return 'unknown';
-    try {
-      return (await balanceOf(gameServerId, playerId)) >= before + amount ? true : false;
-    } catch {
-      return 'unknown';
+    if (wasRefused(err)) return false;
+    if (before !== null) {
+      try {
+        if ((await balanceOf(gameServerId, playerId)) >= before + amount) return true;
+      } catch {
+        // fall through
+      }
     }
+    return 'unknown';
   }
 }
 
-/** Gives items one by one (sequential: the sandbox caps parallel requests). Returns the ones that failed. */
+/**
+ * Gives items one by one (sequential: the sandbox caps parallel requests). Returns
+ * { given, failed, unsure }: failed = refused (safe to give again), unsure = timeout or server
+ * error (may have arrived, so never given again automatically).
+ */
 export async function giveItems(gameServerId, playerId, items) {
+  const given = [];
   const failed = [];
+  const unsure = [];
   for (const item of items) {
     try {
       await takaro.gameserver.gameServerControllerGiveItem(gameServerId, playerId, {
@@ -188,12 +225,13 @@ export async function giveItems(gameServerId, playerId, items) {
         amount: item.amount,
         quality: item.quality,
       });
+      given.push(item);
     } catch (err) {
-      console.error(`role-perks: give item ${item.item} to ${playerId} failed: ${err}`);
-      failed.push(item);
+      console.error(`role-perks: give item ${item.item} x${item.amount} to ${playerId} failed: ${err}`);
+      (wasRefused(err) ? failed : unsure).push(item);
     }
   }
-  return failed;
+  return { given, failed, unsure };
 }
 
 export async function queueItems(gameServerId, moduleId, playerId, items, tag) {
@@ -207,23 +245,33 @@ export async function queueItems(gameServerId, moduleId, playerId, items, tag) {
     });
     return true;
   } catch (err) {
-    console.error(`role-perks: could not keep ${items.length} item(s) for ${playerId}: ${err}`);
+    console.error(`role-perks: could not keep ${JSON.stringify(items)} for ${playerId}: ${err}`);
     return false;
   }
 }
 
-/**
- * Gives kept items to a player who just joined. Each row is deleted BEFORE its items are given:
- * the delete works only once, so two join hooks at the same time cannot both deliver it.
- */
-export async function deliverPendingItems(gameServerId, moduleId, playerId) {
+async function pendingRows(gameServerId, moduleId, playerId) {
   const res = await takaro.variable.variableControllerSearch({
     filters: { gameServerId: [gameServerId], moduleId: [moduleId], playerId: [playerId] },
     search: { key: [PENDING_PREFIX] },
     limit: 100,
   });
-  let delivered = 0;
-  for (const row of res.data.data.filter((v) => v.key.startsWith(PENDING_PREFIX))) {
+  return res.data.data.filter((v) => v.key.startsWith(PENDING_PREFIX));
+}
+
+export async function hasPendingItems(gameServerId, moduleId, playerId) {
+  return (await pendingRows(gameServerId, moduleId, playerId)).length > 0;
+}
+
+/**
+ * Gives kept items. Called from perkkit, not on join: then the player has surely spawned. Each row is
+ * deleted BEFORE its items are given: the delete works only once, so two commands at the same time
+ * cannot both deliver it. Returns { given, unsure } item lists.
+ */
+export async function deliverPendingItems(gameServerId, moduleId, playerId) {
+  const given = [];
+  const unsure = [];
+  for (const row of await pendingRows(gameServerId, moduleId, playerId)) {
     let items = [];
     try {
       items = cleanItems(JSON.parse(row.value));
@@ -237,11 +285,12 @@ export async function deliverPendingItems(gameServerId, moduleId, playerId) {
       continue;
     }
     if (items.length === 0) continue;
-    const failed = await giveItems(gameServerId, playerId, items);
-    delivered += items.length - failed.length;
-    if (failed.length > 0) await queueItems(gameServerId, moduleId, playerId, failed, `${row.id}_r`);
+    const result = await giveItems(gameServerId, playerId, items);
+    given.push(...result.given);
+    unsure.push(...result.unsure);
+    if (result.failed.length > 0) await queueItems(gameServerId, moduleId, playerId, result.failed, `${row.id}_r`);
   }
-  return delivered;
+  return { given, unsure };
 }
 
 // ---------- text ----------
@@ -301,13 +350,19 @@ export function periodLabel(days) {
 
 /** Keeps a player name safe inside a console command: no quotes, separators or line breaks. */
 function consoleSafe(value) {
-  return String(value ?? '').replace(/[^A-Za-z0-9 _\-.()[\]]/g, '').trim();
+  return String(value ?? '').replace(/[^A-Za-z0-9_\-.]/g, '');
 }
 
-/** Fills a join command. Returns null when it uses a placeholder that is empty for this player. */
+/** A player name is used only when it is safe as it is: a name with spaces or quotes would split or break the command. */
+function consoleName(name) {
+  const value = String(name ?? '');
+  return /^[A-Za-z0-9_.][A-Za-z0-9_\-.]*$/.test(value) ? value : '';
+}
+
+/** Fills a join command. Returns null when it uses a placeholder that is empty (or unsafe) for this player. */
 export function buildJoinCommand(template, player, pog) {
   const values = {
-    player: consoleSafe(player.name),
+    player: consoleName(player.name),
     gameId: consoleSafe(pog.gameId),
     steamId: consoleSafe(player.steamId),
   };

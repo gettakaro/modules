@@ -696,7 +696,7 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "50f6c2b738594691ce1daee8b6179f060b565ab44ff1d37c2baf1cb1828d6b18",
+          "sha256": "c5ecaf160a8d5416aeec838e8a8f5bbb6271a0c2e8c1c194d2cab1d03c33cf00",
           "requiredCapabilities": [
             "chat.send",
             "console.execute",

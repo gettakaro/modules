@@ -1,7 +1,7 @@
 {
   "name": "role-perks",
   "author": "Takaro",
-  "description": "Automatic perks for supporter and VIP roles, for any game. Perks come in tiers set by one permission, ROLE_PERKS_TIER: give your VIP role a count of 1, VIP+ a count of 2, and so on. Each tier has a name, a periodic kit (currency and/or items, e.g. every 30 days), console commands that run when the player joins (e.g. a 7 Days to Die buff, with {player}, {gameId} and {steamId} placeholders), a private welcome line and an optional join announcement. Players type perks to see their tier, what they get and when the next kit is ready, and perkkit to claim it once per period. Items that cannot be given are kept and delivered on the next join. No console commands run by default, so an install with the default config is safe.",
+  "description": "Automatic perks for supporter and VIP roles, for any game. Perks come in tiers set by one permission, ROLE_PERKS_TIER: give your VIP role a count of 1, VIP+ a count of 2, and so on. Each tier has a name, a periodic kit (currency and/or items, e.g. every 30 days), console commands that run when the player joins (e.g. a 7 Days to Die buff, with {player}, {gameId} and {steamId} placeholders), a private welcome line and an optional join announcement. Players type perks to see their tier, what they get and when the next kit is ready, and perkkit to claim it once per period. Items that cannot be given are kept and handed out by the next perkkit. No console commands run by default, so an install with the default config is safe.",
   "summary": "Tiered supporter/VIP perks for any game, set by the ROLE_PERKS_TIER permission count (1 = VIP, 2 = VIP+). Per tier: a periodic kit of currency and items (claim with perkkit, once per period), console commands on join (e.g. 7D2D buffs), a welcome line and an optional join announcement. perks shows your tier and when your next kit is ready.",
   "version": "1.0.0",
   "supportedGames": [
@@ -81,7 +81,9 @@
                   },
                   "amount": {
                     "type": "number",
-                    "title": "Amount"
+                    "title": "Amount",
+                    "minimum": 0,
+                    "description": "Empty = 1. 0 = this item is off."
                   },
                   "quality": {
                     "type": "string",
@@ -96,14 +98,14 @@
               "default": 30,
               "minimum": 1,
               "maximum": 365,
-              "description": "One kit per period. Periods are fixed blocks of this many days (UTC), so the next kit is ready at the start of the next block."
+              "description": "One kit per period: the next kit is ready this many days after the last claim. After a tier change the new tier's period counts from the last claim."
             },
             "joinCommands": {
               "type": "array",
               "title": "Console commands on join",
               "default": [],
               "maxItems": 10,
-              "description": "Run on the game server console when a player of this tier joins. Placeholders: {player} {gameId} {steamId}. Example (7 Days to Die): buffplayer {gameId} buffDrugRecog. A command is skipped when a placeholder it uses is empty. Empty = none.",
+              "description": "Run on the game server console when a player of this tier joins. Placeholders: {player} {gameId} {steamId}. Example (7 Days to Die): buffplayer {gameId} buffDrugRecog. A command is skipped when a placeholder it uses is empty, and {player} is empty when the name has spaces or other unsafe signs (prefer {gameId}). Empty = none.",
               "items": {
                 "type": "string",
                 "title": "Command"
@@ -192,7 +194,7 @@
   "hooks": {
     "perks-connect": {
       "eventType": "player-connected",
-      "description": "When a supporter joins: delivers items kept from a failed kit, runs the tier's console commands, sends the welcome line, the optional announcement and a kit-ready reminder.",
+      "description": "When a supporter joins: reminds about kept kit items, runs the tier's console commands, sends the welcome line, the optional announcement and a kit-ready reminder.",
       "function": "src/hooks/perks-connect/index.js"
     }
   },
