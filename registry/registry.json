@@ -596,6 +596,23 @@
       ]
     },
     {
+      "name": "promo-codes",
+      "description": "Admin-made redeemable codes for giveaways, gifts and compensation. promo create <CODE> <amount> [uses] [days] [items] or config codes; players type redeem <CODE>. Once per player, max uses, expiry, disable/delete, list with uses left, redemption log. Items that fail are delivered on next join.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "2f72ab8beb50e82d29efe8c7aa70ba1ce4523ba0ac81bc1fb139b805b3573fd1",
+          "requiredCapabilities": [
+            "items.give"
+          ]
+        }
+      ]
+    },
+    {
       "name": "random-teleport",
       "description": "Random Teleport (/rtp): teleport to a random spot inside a ring around a centre point or a rectangle. Blocked zones (trader areas, spawn) are skipped. Optional cooldown (VIPs can skip it) and currency cost, charged only after a successful teleport. Configurable height: 7 Days to Die and DayZ place the player on the ground, other games use the configured Y. Warmup via the command delay setting. Needs a game that supports teleporting players.",
       "latestVersion": "1.0.0",

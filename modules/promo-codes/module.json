@@ -1,0 +1,162 @@
+{
+  "name": "promo-codes",
+  "author": "Takaro",
+  "description": "Redeemable codes for giveaways, holiday gifts and \"sorry for the downtime\" compensation. Admins create a code in chat with promo create <CODE> <amount> [max uses] [days] [items], or define codes in the config. Players type redeem <CODE> to get the currency and items. Codes are case-insensitive, work once per player, and respect the max uses and the expiry date. Admins can disable, enable and delete codes, list them with uses left, and see who redeemed what and when. Items that cannot be given right now are delivered when the player joins next time.",
+  "summary": "Admin-made redeemable codes for giveaways, gifts and compensation. promo create <CODE> <amount> [uses] [days] [items] or config codes; players type redeem <CODE>. Once per player, max uses, expiry, disable/delete, list with uses left, redemption log. Items that fail are delivered on next join.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "codes": {
+        "title": "Codes from the config",
+        "type": "array",
+        "default": [],
+        "description": "Codes you define here work like codes made with promo create. Codes made in chat cannot use the same name.",
+        "items": {
+          "type": "object",
+          "title": "Code",
+          "required": [
+            "code"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "title": "Code",
+              "pattern": "^[A-Za-z0-9_-]{3,32}$",
+              "description": "3 to 32 letters, digits, - or _. Case does not matter."
+            },
+            "currency": {
+              "type": "integer",
+              "title": "Currency",
+              "minimum": 0,
+              "default": 0,
+              "description": "Currency the player gets. 0 = none."
+            },
+            "maxUses": {
+              "type": "integer",
+              "title": "Max uses (all players)",
+              "minimum": 0,
+              "default": 0,
+              "description": "How many players can redeem it in total. 0 = no limit."
+            },
+            "expiresOn": {
+              "type": "string",
+              "title": "Expires on (YYYY-MM-DD)",
+              "default": "",
+              "description": "Last day the code works (until 23:59 UTC). Empty = never."
+            },
+            "items": {
+              "x-component": "item",
+              "type": "array",
+              "title": "Items",
+              "default": [],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "item": {
+                    "type": "string",
+                    "title": "Item"
+                  },
+                  "amount": {
+                    "type": "number",
+                    "title": "Amount"
+                  },
+                  "quality": {
+                    "type": "string",
+                    "title": "Quality"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "maxCurrencyPerCode": {
+        "title": "Max currency per code",
+        "type": "integer",
+        "default": 1000000,
+        "minimum": 1,
+        "description": "Safety cap: no code can pay more than this to one player. Stops a typo from printing money."
+      },
+      "maxWrongCodesPerHour": {
+        "title": "Wrong codes per hour",
+        "type": "number",
+        "default": 5,
+        "minimum": 1,
+        "description": "A player who types this many unknown codes within an hour is blocked until the hour is over. Stops guessing."
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "permissions": [
+    {
+      "permission": "PROMO_CODES_REDEEM",
+      "friendlyName": "Redeem promo codes",
+      "description": "Lets a player redeem promo codes with the redeem command.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "PROMO_CODES_MANAGE",
+      "friendlyName": "Manage promo codes",
+      "description": "Create, disable, enable, delete and list promo codes, and see who redeemed them.",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "redeem": {
+      "trigger": "redeem",
+      "description": "Redeem a promo code: redeem <CODE>.",
+      "helpText": "redeem <CODE> = get the reward of a promo code. Each code works once per player.",
+      "function": "src/commands/redeem/index.js",
+      "arguments": [
+        {
+          "name": "code",
+          "type": "string",
+          "helpText": "The code, for example XMAS2026. Case does not matter.",
+          "position": 0,
+          "defaultValue": "-"
+        }
+      ]
+    },
+    "promo": {
+      "trigger": "promo",
+      "description": "Admin: manage promo codes. promo create, delete, disable, enable, list, info, log.",
+      "helpText": "promo create <CODE> <amount> [maxUses] [days] [item:amount ...] (0 = no limit / never expires). promo delete|disable|enable|info <CODE>. promo list. promo log.",
+      "function": "src/commands/promo/index.js",
+      "arguments": [
+        {
+          "name": "action",
+          "type": "string",
+          "helpText": "create, delete, disable, enable, list, info or log.",
+          "position": 0,
+          "defaultValue": "help"
+        },
+        {
+          "name": "details",
+          "type": "string",
+          "helpText": "The code and, for create, the reward.",
+          "position": 1,
+          "defaultValue": "-"
+        }
+      ]
+    }
+  },
+  "hooks": {
+    "promo-join": {
+      "eventType": "player-connected",
+      "description": "Delivers promo code items that could not be given at redeem time.",
+      "function": "src/hooks/promo-join/index.js"
+    }
+  },
+  "cronJobs": {},
+  "functions": {
+    "promo-helpers": {
+      "function": "src/functions/promo-helpers.js"
+    }
+  }
+}
