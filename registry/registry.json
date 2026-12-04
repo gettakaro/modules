@@ -331,6 +331,24 @@
       ]
     },
     {
+      "name": "heist",
+      "description": "Co-op heist: heist [stake] opens a join window, others joinheist with the same stake. Too few crew = full refund. Chance grows per crew member (capped). Win = stake x multiplier (daily profit cap per player), lose = stakes gone, optional jail via the jail module. Global + per-player cooldowns, admin heistcancel refunds. All games.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "2c34fc7b5b49f8fbb018c6851caf8b38e69c9fe79ceb2654d18895b73f289695",
+          "requiredCapabilities": [
+            "chat.send"
+          ],
+          "minTakaroVersion": "2.7.0"
+        }
+      ]
+    },
+    {
       "name": "highPingKicker",
       "description": "Automatically kick players with high ping, with warnings and configurable thresholds.",
       "latestVersion": "1.0.0",

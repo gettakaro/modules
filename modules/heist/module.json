@@ -1,0 +1,221 @@
+{
+  "name": "heist",
+  "author": "Takaro",
+  "description": "A co-op bank heist in chat. heist [stake] plans a heist and opens a join window (default 2 minutes). Other players type joinheist and pay the same stake. When the window ends, the heist runs by itself: with too few crew everybody gets their stake back; otherwise the crew wins or loses together. The success chance grows with every extra crew member, up to a cap. On success each member gets their stake times the payout multiplier, with a daily profit cap per player. On failure the stakes are gone, and optionally the crew goes to jail when the registry jail module is installed. Global and per-player cooldowns. Works on every game.",
+  "summary": "Co-op heist: heist [stake] opens a join window, others joinheist with the same stake. Too few crew = full refund. Chance grows per crew member (capped). Win = stake x multiplier (daily profit cap per player), lose = stakes gone, optional jail via the jail module. Global + per-player cooldowns, admin heistcancel refunds. All games.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "minStake": {
+        "title": "Minimum stake",
+        "type": "integer",
+        "default": 100,
+        "minimum": 1,
+        "maximum": 100000000,
+        "description": "Smallest stake a heist can have. heist without an amount uses this."
+      },
+      "maxStake": {
+        "title": "Maximum stake",
+        "type": "integer",
+        "default": 2000,
+        "minimum": 1,
+        "maximum": 100000000,
+        "description": "Largest stake a heist can have. Every crew member pays the same stake."
+      },
+      "joinWindowMinutes": {
+        "title": "Join window (minutes)",
+        "type": "integer",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 60,
+        "description": "How long others can join after a heist is planned. The heist runs within a minute after the window ends."
+      },
+      "minCrew": {
+        "title": "Minimum crew",
+        "type": "integer",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 50,
+        "description": "Crew size needed, the planner included. Fewer when the window ends = the heist is called off and every stake is refunded."
+      },
+      "maxCrew": {
+        "title": "Maximum crew",
+        "type": "integer",
+        "default": 8,
+        "minimum": 1,
+        "maximum": 50,
+        "description": "Most players in one heist, the planner included."
+      },
+      "baseSuccessPercent": {
+        "title": "Base success chance (%)",
+        "type": "integer",
+        "default": 30,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "Success chance of a heist with the minimum crew."
+      },
+      "perMemberBonusPercent": {
+        "title": "Bonus per extra member (%)",
+        "type": "integer",
+        "default": 8,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "Extra success chance for every member above the minimum crew."
+      },
+      "maxSuccessPercent": {
+        "title": "Max success chance (%)",
+        "type": "integer",
+        "default": 60,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "The success chance never goes above this."
+      },
+      "payoutMultiplier": {
+        "title": "Payout multiplier",
+        "type": "number",
+        "default": 1.8,
+        "minimum": 1,
+        "maximum": 10,
+        "description": "On success every member gets their stake times this (1.8 = stake back plus 80% profit)."
+      },
+      "dailyProfitCap": {
+        "title": "Daily profit cap per player",
+        "type": "integer",
+        "default": 5000,
+        "minimum": 0,
+        "maximum": 1000000000,
+        "description": "Most profit (payout minus stake) one player can make from heists per UTC day. The stake itself always comes back on a success. 0 = no cap."
+      },
+      "globalCooldownMinutes": {
+        "title": "Global cooldown (minutes)",
+        "type": "integer",
+        "default": 15,
+        "minimum": 0,
+        "maximum": 10080,
+        "description": "Time between two heists on the server, counted from the end of the join window. A heist called off for too few crew does not start a cooldown."
+      },
+      "playerCooldownMinutes": {
+        "title": "Player cooldown (minutes)",
+        "type": "integer",
+        "default": 30,
+        "minimum": 0,
+        "maximum": 10080,
+        "description": "How long a crew member waits after a heist before planning or joining the next one."
+      },
+      "failJailMinutes": {
+        "title": "Jail time on failure (minutes)",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 1440,
+        "description": "Optional. Minutes in jail for every crew member when a heist fails. Needs the registry jail module installed with a jail spot set; otherwise it is skipped. 0 = off (losing the stake is the only penalty)."
+      },
+      "targets": {
+        "title": "Heist targets",
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "the city bank",
+          "the casino vault",
+          "an armored truck",
+          "the gold reserve",
+          "the trader's safe"
+        ],
+        "description": "One is picked at random for each heist."
+      },
+      "successTexts": {
+        "title": "Success texts",
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "The crew ({crew}) cracked the vault at {target} and got away clean!",
+          "Smoke, sirens, silence. {crew} drove off from {target} with bags full of cash.",
+          "The guards at {target} never saw it coming. {crew} pulled it off!"
+        ],
+        "description": "Broadcast when a heist works. {crew} = crew names, {target} = the target. One line each."
+      },
+      "failTexts": {
+        "title": "Failure texts",
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "The alarm at {target} went off. {crew} ran, and the stakes are gone.",
+          "Someone talked. The police were waiting at {target} for {crew}. All stakes lost.",
+          "The drill broke on the vault at {target}. {crew} escaped with nothing."
+        ],
+        "description": "Broadcast when a heist fails. {crew} = crew names, {target} = the target. One line each."
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "permissions": [
+    {
+      "permission": "HEIST_PLAY",
+      "friendlyName": "Plan and join heists",
+      "description": "Lets a player plan a heist (heist) and join one (joinheist). Grant it to the Player role.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "HEIST_MANAGE",
+      "friendlyName": "Manage heists",
+      "description": "Lets staff call off the heist that is forming (heistcancel). Every stake is refunded.",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "heist": {
+      "trigger": "heist",
+      "description": "Plan a co-op heist, or see the one that is forming",
+      "helpText": "heist [stake]: plan a heist. Others join with joinheist and pay the same stake. With no amount the minimum stake is used.",
+      "function": "src/commands/heist/index.js",
+      "arguments": [
+        {
+          "name": "stake",
+          "type": "number",
+          "helpText": "Stake every crew member pays (optional)",
+          "position": 0,
+          "defaultValue": "0"
+        }
+      ]
+    },
+    "joinheist": {
+      "trigger": "joinheist",
+      "description": "Join the heist that is forming",
+      "helpText": "joinheist: join the heist that is forming. You pay the same stake as the planner.",
+      "function": "src/commands/joinheist/index.js",
+      "arguments": []
+    },
+    "heistcancel": {
+      "trigger": "heistcancel",
+      "description": "Staff: call off the forming heist and refund every stake",
+      "helpText": "heistcancel: call off the heist that is forming. Every crew member gets their stake back.",
+      "function": "src/commands/heistcancel/index.js",
+      "arguments": []
+    }
+  },
+  "cronJobs": {
+    "heist-tick": {
+      "temporalValue": "* * * * *",
+      "description": "Every minute: runs the heists whose join window has ended (pays out, keeps the stakes, or refunds).",
+      "function": "src/cronjobs/heist-tick/index.js"
+    }
+  },
+  "functions": {
+    "heist-helpers": {
+      "function": "src/functions/heist-helpers.js"
+    }
+  },
+  "minTakaroVersion": "2.7.0"
+}
