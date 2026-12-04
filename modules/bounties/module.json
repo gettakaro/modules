@@ -3,7 +3,7 @@
   "author": "Takaro",
   "description": "Player bounties for PvP servers. Players put currency on another player's head with `bounty <player> <amount>`; the amount is taken right away and held by the module. When the target is killed by another player, the killer collects the whole pot and the server hears about it. `bounties` lists the active bounties and `bountycancel <player>` refunds your own unclaimed bounty minus a cancel fee. Placers can never collect their own bounty, players in the same exclusion group cannot claim on each other, and bounties that nobody claims are refunded in full after a configurable number of days. Claims need the game to report who killed whom: a player-death event with an attacker (Rust, Minecraft and other connectors that send one) or a server log line such as 7 Days to Die's `GMSG: Player 'Victim' killed by 'Killer'` (pattern configurable). On games that report neither, no bounty is ever claimed and every bounty is refunded when it expires.",
   "summary": "Player bounties for PvP servers: `bounty <player> <amount>` holds currency on a target, the player who kills the target collects the pot. List, cancel (minus a fee), exclusion groups, no self-claims and automatic refunds when a bounty expires. Needs the game to report the killer (player-death attacker, or a log line such as 7 Days to Die's `killed by`).",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "supportedGames": [
     "all"
   ],
@@ -59,8 +59,8 @@
       "killLogPattern": {
         "type": "string",
         "title": "Kill log pattern",
-        "description": "For games that only report PvP kills in the server log. A JavaScript regular expression with the named groups 'victim' and 'killer'; it is only tried on log lines that contain 'killed by'. The default matches vanilla 7 Days to Die. Leave empty to turn the log source off.",
-        "default": "GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'"
+        "description": "For games that only report PvP kills in the server log. A JavaScript regular expression with the named groups 'victim' and 'killer'; it is only tried on log lines that contain 'killed by'. Anchor it with ^ and $ so a log line that only quotes a kill message cannot match. 7 Days to Die chat lines are always ignored, so typing a fake kill message in chat pays nothing. The default matches vanilla 7 Days to Die. Leave empty to turn the log source off.",
+        "default": "^(?:\\S+ \\S+ INF )?GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'$"
       }
     },
     "required": [],
