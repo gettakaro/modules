@@ -3,15 +3,14 @@ import {
   readConfig,
   textContext,
   loadState,
-  saveState,
   withLock,
   isActive,
   newRound,
-  deduct,
+  takeMoney,
+  saveAfterPayment,
   broadcast,
   money,
   pot,
-  refundNow,
   nameList,
   nameOf,
   minutesLeft,
@@ -66,20 +65,10 @@ async function open(cfg, ctx, player, pog, moduleId) {
     if (wait > 0) throw new TakaroUserError(`The next Text Royale can start in ${wait} min.`);
     const round = newRound(cfg, player, Date.now());
     if (round.fee > 0) {
-      try {
-        await deduct(player.id, round.fee);
-      } catch {
-        throw new TakaroUserError(`You need ${money(round.fee, ctx)} to start a Text Royale.`);
-      }
+      await takeMoney(player.id, round.fee, `You need ${money(round.fee, ctx)} to start a Text Royale.`);
     }
     round.players.push({ playerId: player.id, name: player.name, gameId: pog.gameId });
-    try {
-      await saveState(moduleId, row, round);
-    } catch (err) {
-      console.log(`text-royale: could not save the new round: ${err}`);
-      if (round.fee > 0) await refundNow(player.id, round.fee);
-      throw new TakaroUserError('Starting the Text Royale failed. Your entry fee was refunded.');
-    }
+    await saveAfterPayment(moduleId, row, round, (s) => s?.id === round.id, player.id, round.fee, 'Starting the Text Royale failed. Your entry fee was refunded.');
     return { state: round };
   });
   if (opened.already) return status(opened.state, cfg, ctx, player);
@@ -120,7 +109,9 @@ async function main() {
         if (state?.status !== 'lobby') throw new TakaroUserError('There is no open Text Royale lobby.');
         return advance(moduleId, row, state, cfg, ctx, { force: true });
       });
-      await player.pm(res.state.status === 'running' ? 'Text Royale started.' : 'Not enough players: the Text Royale was cancelled and refunded.');
+      const open = (res.state.payments ?? []).filter((p) => !p.done).length;
+      if (res.state.status === 'running') await player.pm('Text Royale started.');
+      else await player.pm(`Not enough players: the Text Royale was cancelled. ${open ? `${open} refund(s) are still open and retried every minute.` : 'Everybody was refunded.'}`);
       return;
     }
     case 'cancel': {

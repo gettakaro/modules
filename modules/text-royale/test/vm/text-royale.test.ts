@@ -95,6 +95,20 @@ function noLineBreaks(t: T) {
   for (const m of t.messages) expect(m.message, m.message).to.not.match(/[\r\n]/);
 }
 
+/** GetOne reads the live ledger, so balance checks see what the fakes below did. */
+function liveBalances(t: T) {
+  t.client.stubs.playerOnGameserver.playerOnGameServerControllerGetOne!.callsFake(async (_gs: string, playerId: string) => ({
+    data: { data: { playerId, currency: t.currency.balanceOf(playerId) } },
+  }));
+}
+/** Settles a 3-player round (fee 50) with Bob as the winner: prize 135. */
+async function settleWithBob(t: T) {
+  await lobbyWith(t, [alice(t), bob(t), carol(t)]);
+  closeLobbyTime(t);
+  await tick(t);
+  patchState(t, { alive: [bob(t).player.id], lastTickAt: ago(1) });
+}
+
 describe('text-royale', () => {
   createModuleTest({
     ...BASE,
@@ -338,6 +352,150 @@ describe('text-royale', () => {
       await fails(this, dave(this), 'royalebet', '/royalebet Bob 20', 'The economy is off on this server, so betting is not possible.');
       await fightToTheEnd(this);
       expect(total(this)).to.equal(5000);
+    },
+  }).run();
+  createModuleTest({
+    ...BASE,
+    name: 'money: a payout that timed out but went through is detected and never paid again',
+    test: async function () {
+      await settleWithBob(this);
+      liveBalances(this);
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.callsFake(async (_gs: string, playerId: string, body: any) => {
+        this.currency.add(playerId, body.currency);
+        throw new Error('timeout');
+      });
+      for (let i = 0; i < 5; i++) await tick(this);
+      expect(stateOf(this).status).to.equal('done');
+      expect(balance(this, bob(this))).to.equal(950 + 135);
+      expect(rows(this, `royale_pay:${stateOf(this).id}`)[0].value).to.equal('paid');
+    },
+  }).run();
+
+  createModuleTest({
+    ...BASE,
+    name: 'money: an unclear payout (balance unreadable) is never retried and is left for an admin',
+    test: async function () {
+      await settleWithBob(this);
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerGetOne!.callsFake(async () => {
+        throw new Error('down');
+      });
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.callsFake(async (_gs: string, playerId: string, body: any) => {
+        this.currency.add(playerId, body.currency);
+        throw new Error('timeout');
+      });
+      for (let i = 0; i < 20; i++) await tick(this);
+      const s = stateOf(this);
+      expect(s.status).to.equal('done');
+      expect(balance(this, bob(this))).to.equal(950 + 135);
+      expect(s.unpaid.map((p: any) => p.name)).to.deep.equal(['Bob']);
+      expect(rows(this, `royale_unpaid:${s.id}`)).to.have.length(1);
+    },
+  }).run();
+
+  createModuleTest({
+    ...BASE,
+    name: 'money: a pending marker of another run (lock expired) is never paid again, only checked',
+    test: async function () {
+      await settleWithBob(this);
+      const roundId = stateOf(this).id;
+      const marker = this.variables.insert({ key: `royale_pay:${roundId}`, value: 'pending', gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: bob(this).player.id });
+      await tick(this);
+      await tick(this);
+      expect(stateOf(this).status).to.equal('settling');
+      expect(balance(this, bob(this))).to.equal(950);
+      // The other run finishes: it paid and marked the payment.
+      this.currency.add(bob(this).player.id, 135);
+      this.variables.update(marker.id, { value: 'paid' });
+      await tick(this);
+      expect(stateOf(this).status).to.equal('done');
+      expect(balance(this, bob(this))).to.equal(950 + 135);
+    },
+  }).run();
+
+  createModuleTest({
+    ...BASE,
+    name: 'money: a deduct that timed out but took the money still joins, charged once',
+    test: async function () {
+      await ok(this, alice(this), 'royale', '/royale');
+      liveBalances(this);
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerDeductCurrency!.callsFake(async (_gs: string, playerId: string, body: any) => {
+        this.currency.deduct(playerId, body.currency);
+        throw new Error('timeout');
+      });
+      await ok(this, bob(this), 'royalejoin', '/royalejoin');
+      expect(balance(this, bob(this))).to.equal(950);
+      expect(stateOf(this).players.map((p: any) => p.name)).to.deep.equal(['Alice', 'Bob']);
+    },
+  }).run();
+
+  createModuleTest({
+    ...BASE,
+    name: 'money: a save that timed out but landed is not refunded, so a later cancel refunds once',
+    permissions: ADMIN as any,
+    test: async function () {
+      const start = total(this);
+      await ok(this, alice(this), 'royale', '/royale');
+      const update = this.client.stubs.variable.variableControllerUpdate!;
+      update.callsFake(async (id: string, body: any) => {
+        this.variables.update(id, body);
+        throw new Error('timeout');
+      });
+      await ok(this, bob(this), 'royalejoin', '/royalejoin');
+      await ok(this, carol(this), 'royalebet', '/royalebet Alice 100');
+      expect(balance(this, bob(this))).to.equal(950);
+      expect(balance(this, carol(this))).to.equal(900);
+      update.callsFake(async (id: string, body: any) => {
+        this.variables.update(id, body);
+        return { data: { data: {} } } as any;
+      });
+      await ok(this, alice(this), 'royale', '/royale cancel');
+      expect(stateOf(this).status).to.equal('cancelled');
+      expect(total(this)).to.equal(start);
+    },
+  }).run();
+
+  createModuleTest({
+    ...BASE,
+    name: 'money: a failed save that did not land refunds the fee, and the player is not in the round',
+    test: async function () {
+      await ok(this, alice(this), 'royale', '/royale');
+      this.client.stubs.variable.variableControllerUpdate!.callsFake(async () => {
+        throw new Error('db down');
+      });
+      await fails(this, bob(this), 'royalejoin', '/royalejoin', 'Joining failed, your entry fee was refunded. Try again.');
+      expect(balance(this, bob(this))).to.equal(1000);
+      expect(stateOf(this).players).to.have.length(1);
+    },
+  }).run();
+
+  createModuleTest({
+    ...BASE,
+    name: 'joins and bets after the lobby time are refused; no-limit bets are capped',
+    userConfig: { maxBet: 0 },
+    otherPlayers: [...OTHERS.slice(0, 3), { name: 'Eve', currency: 5e9, permissions: PLAY }],
+    test: async function () {
+      await lobbyWith(this, [alice(this), bob(this)]);
+      await fails(this, eve(this), 'royalebet', '/royalebet Bob 2000000000', 'Bets must be 10 to 1000000000 coins.');
+      closeLobbyTime(this);
+      await fails(this, carol(this), 'royalejoin', '/royalejoin', 'The Text Royale lobby just closed.');
+      await fails(this, dave(this), 'royalebet', '/royalebet Bob 50', 'The Text Royale lobby just closed, bets are closed.');
+      expect(balance(this, carol(this))).to.equal(1000);
+      expect(balance(this, dave(this))).to.equal(1000);
+    },
+  }).run();
+
+  createModuleTest({
+    ...BASE,
+    name: 'game server offline at settlement: the round still closes, nobody is paid or messaged twice',
+    test: async function () {
+      await settleWithBob(this);
+      this.client.stubs.gameserver.gameServerControllerSendMessage!.callsFake(async () => {
+        throw new Error('server offline');
+      });
+      await tick(this);
+      await tick(this);
+      expect(stateOf(this).status).to.equal('done');
+      expect(balance(this, bob(this))).to.equal(950 + 135);
     },
   }).run();
 });

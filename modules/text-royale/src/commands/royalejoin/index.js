@@ -1,5 +1,5 @@
 import { data, TakaroUserError, checkPermission } from '@takaro/helpers';
-import { readConfig, textContext, loadState, saveState, withLock, deduct, refundNow, broadcast, money, pot, minutesLeft, PLAY_PERMISSION } from './royale-helpers.js';
+import { readConfig, textContext, loadState, withLock, takeMoney, saveAfterPayment, broadcast, money, pot, minutesLeft, PLAY_PERMISSION } from './royale-helpers.js';
 
 async function main() {
   const { player, pog, module: mod } = data;
@@ -15,26 +15,17 @@ async function main() {
 
   // Everything below runs under the round lock: no double join, and the lobby cannot close half-way.
   const state = await withLock(moduleId, async ({ row, state }) => {
-    if (state?.status !== 'lobby') throw new TakaroUserError('The Text Royale lobby just closed.');
+    if (state?.status !== 'lobby' || Date.now() >= Date.parse(state.closesAt)) throw new TakaroUserError('The Text Royale lobby just closed.');
     if (state.players.some((p) => p.playerId === player.id)) throw new TakaroUserError('You already joined this Text Royale.');
     if (state.bets.some((b) => b.playerId === player.id)) throw new TakaroUserError('You bet on this round, so you cannot fight in it.');
     if (cfg.maxPlayers > 0 && state.players.length >= cfg.maxPlayers) throw new TakaroUserError(`This Text Royale is full (${cfg.maxPlayers} players).`);
     if (state.fee > 0) {
       if (!ctx.economyEnabled) throw new TakaroUserError('The economy is off on this server, so you cannot pay the entry fee.');
-      try {
-        await deduct(player.id, state.fee);
-      } catch {
-        throw new TakaroUserError(`You need ${money(state.fee, ctx)} to join.`);
-      }
+      await takeMoney(player.id, state.fee, `You need ${money(state.fee, ctx)} to join.`);
     }
     const next = { ...state, players: [...state.players, { playerId: player.id, name: player.name, gameId: pog.gameId }] };
-    try {
-      await saveState(moduleId, row, next);
-    } catch (err) {
-      console.log(`text-royale: could not save join of ${player.name}: ${err}`);
-      if (state.fee > 0) await refundNow(player.id, state.fee);
-      throw new TakaroUserError('Joining failed, your entry fee was refunded. Try again.');
-    }
+    const landed = (s) => s?.id === state.id && s.players.some((p) => p.playerId === player.id);
+    await saveAfterPayment(moduleId, row, next, landed, player.id, state.fee, 'Joining failed, your entry fee was refunded. Try again.');
     return next;
   });
 

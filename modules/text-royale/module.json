@@ -1,7 +1,7 @@
 {
   "name": "text-royale",
   "author": "Takaro",
-  "description": "A Hunger Games style text battle in chat. A player opens a lobby with royale, others join with royalejoin and pay the entry fee (can be free). When the lobby closes (default after 3 minutes) the fight starts: every minute 1 to 3 short, fun event lines knock players out (\"Alice tripped over a cactus\", \"Bob outsmarted Carol\"), with a rare revive, until one is left. The last one standing wins the pot minus a house cut (default 10%). Spectators can bet on a fighter with royalebet <player> <amount>; winning bets split the betting pool. Too few players (default 3) refunds everybody. Event texts, fee, timings, cut and bet limits are configurable. Money-safe: one lock per round, every payout and refund is paid exactly once, rounding never creates money. Works on every game.",
+  "description": "A Hunger Games style text battle in chat. A player opens a lobby with royale, others join with royalejoin and pay the entry fee (can be free). When the lobby closes (default after 3 minutes) the fight starts: every minute 1 to 3 short, fun event lines knock players out (\"Alice tripped over a cactus\", \"Bob outsmarted Carol\"), with a rare revive, until one is left. The last one standing wins the pot minus a house cut (default 10%). Spectators can bet on a fighter with royalebet <player> <amount>; winning bets split the betting pool. Too few players (default 3) refunds everybody. Event texts, fee, timings, cut and bet limits are configurable. Money-safe: one lock per round, every payout and refund is paid at most once, rounding never creates money. A payout that cannot be confirmed (or still fails after 15 minutes) is never paid twice: it is saved in the variable royale_unpaid:<round> for an admin to pay by hand. Uninstalling during a round does not refund anybody: run royale cancel first and wait until the refunds are done. Works on every game.",
   "summary": "Hunger Games style chat battle: royale opens a lobby, royalejoin pays the fee and joins, then fun event lines knock players out each minute until one wins the pot (minus a house cut). Spectator bets with royalebet. Full refund when too few join.",
   "version": "1.0.0",
   "supportedGames": [
@@ -107,7 +107,7 @@
         "title": "Maximum bet",
         "default": 1000,
         "minimum": 0,
-        "description": "Largest bet. 0 = no maximum."
+        "description": "Largest bet. 0 = no maximum (capped at 1000000000)."
       },
       "soloEvents": {
         "type": "array",

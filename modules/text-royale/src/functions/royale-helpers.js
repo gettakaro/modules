@@ -15,7 +15,14 @@ export const MANAGE_PERMISSION = 'ROYALE_MANAGE';
 
 const LOCK_MS = 60 * 1000;
 const LOCK_TRIES = 6;
-const MAX_PAY_ATTEMPTS = 5;
+// Full payout passes with open payments before the round is closed and the rest is left to an admin.
+const MAX_PAY_ATTEMPTS = 15;
+// One run stops paying after this long and saves, so it always finishes well inside the 60 s lock.
+const PAY_RUN_BUDGET_MS = 30 * 1000;
+// Biggest single bet when maxBet is 0 (no limit): keeps every sum and share a safe integer.
+export const BET_CAP = 1e9;
+// Payouts an admin has to check by hand (unclear or given up) are kept here, without expiry.
+export const unpaidKey = (roundId) => `royale_unpaid:${roundId}`;
 const MARKER_TTL_MS = 7 * 24 * 3600 * 1000;
 const MIN_TICK_GAP_MS = 40 * 1000;
 const MAX_STATUS_NAMES = 15;
@@ -142,8 +149,13 @@ function chance(percent) {
   return percent > 0 && Math.random() * 100 < percent;
 }
 
+/** Never throws: a server that is offline must not stop a payout from being saved. */
 export async function broadcast(message) {
-  await takaro.gameserver.gameServerControllerSendMessage(data.gameServerId, { message: clean(message) });
+  try {
+    await takaro.gameserver.gameServerControllerSendMessage(data.gameServerId, { message: clean(message) });
+  } catch (err) {
+    console.log(`text-royale: broadcast failed: ${err}`);
+  }
 }
 
 export async function pmGameId(gameId, message) {
@@ -213,8 +225,41 @@ export function isActive(state) {
 
 // ---------- money ----------
 
-export async function deduct(playerId, amount) {
-  await takaro.playerOnGameserver.playerOnGameServerControllerDeductCurrency(data.gameServerId, playerId, { currency: amount });
+export async function balanceOf(playerId) {
+  const res = await takaro.playerOnGameserver.playerOnGameServerControllerGetOne(data.gameServerId, playerId);
+  return Number(res.data.data.currency) || 0;
+}
+
+/**
+ * Takes amount from a player or throws a TakaroUserError. A deduct call that errors but did take the
+ * money (timeout) counts as taken, so the caller goes on and the player is not left out of pocket.
+ */
+export async function takeMoney(playerId, amount, notEnough) {
+  let before = null;
+  try {
+    before = await balanceOf(playerId);
+  } catch (err) {
+    console.log(`text-royale: could not read balance of ${playerId}: ${err}`);
+  }
+  if (before !== null && before < amount) throw new TakaroUserError(notEnough);
+  try {
+    await takaro.playerOnGameserver.playerOnGameServerControllerDeductCurrency(data.gameServerId, playerId, { currency: amount });
+    return;
+  } catch (err) {
+    console.log(`text-royale: deduct of ${amount} from ${playerId} failed: ${err}`);
+  }
+  let after = null;
+  try {
+    after = await balanceOf(playerId);
+  } catch {
+    // handled below
+  }
+  if (before !== null && after !== null) {
+    if (after <= before - amount) return;
+    throw new TakaroUserError(notEnough);
+  }
+  console.error(`text-royale: deduct of ${amount} from ${playerId} is unclear, check by hand.`);
+  throw new TakaroUserError('Something went wrong taking the payment. If money is missing, ask an admin.');
 }
 
 /** Gives money back right away, used when a join failed after the fee was taken. */
@@ -226,6 +271,29 @@ export async function refundNow(playerId, amount) {
   }
 }
 
+/**
+ * Saves the round after money was taken. When the save errors, the round is read again: if the change
+ * did land (a timeout after the write) nothing is refunded, otherwise the money goes back.
+ */
+export async function saveAfterPayment(moduleId, row, next, landed, playerId, amount, failMsg) {
+  try {
+    await saveState(moduleId, row, next);
+    return;
+  } catch (err) {
+    console.log(`text-royale: could not save the round: ${err}`);
+  }
+  let saved;
+  try {
+    saved = (await loadState(moduleId)).state;
+  } catch (err) {
+    console.error(`text-royale: save of ${playerId} (${amount}) is unclear, check by hand: ${err}`);
+    throw new TakaroUserError('Something went wrong. If money is missing, ask an admin.');
+  }
+  if (landed(saved)) return;
+  if (amount > 0) await refundNow(playerId, amount);
+  throw new TakaroUserError(failMsg);
+}
+
 async function findPayMarker(moduleId, roundId, playerId) {
   const res = await takaro.variable.variableControllerSearch({
     filters: { key: [payKey(roundId)], gameServerId: [data.gameServerId], moduleId: [moduleId], playerId: [playerId] },
@@ -234,17 +302,24 @@ async function findPayMarker(moduleId, roundId, playerId) {
 }
 
 /**
- * Pays one player once per round. The marker is created before the money moves, so a rerun or an
- * overlapping run never pays twice; when the payment itself fails the marker is removed so the next
- * cron run retries it. Returns true when the player is (or already was) paid.
+ * Pays one player once per round. Returns 'paid', 'failed' (surely not paid, safe to retry) or
+ * 'unclear' (maybe paid: never paid again automatically).
+ * The marker is created as 'pending' before the money moves and set to 'paid' after. A marker that
+ * already exists is never paid again: 'paid' counts as done, 'pending' (another run is paying right
+ * now, or a run died half-way) stays unclear. When addCurrency errors the balance is read again: a
+ * timeout can still have paid. Only a payment that surely did not happen removes its marker.
  */
 export async function payOnce(moduleId, roundId, playerId, amount) {
-  if (!(amount > 0) || !Number.isSafeInteger(amount)) return true;
+  if (!(amount > 0)) return 'paid';
+  if (!Number.isSafeInteger(amount)) {
+    console.error(`text-royale: refusing to pay ${amount} to ${playerId} (not a safe whole number)`);
+    return 'unclear';
+  }
   let marker;
   try {
     const res = await takaro.variable.variableControllerCreate({
       key: payKey(roundId),
-      value: String(amount),
+      value: 'pending',
       gameServerId: data.gameServerId,
       moduleId,
       playerId,
@@ -253,16 +328,44 @@ export async function payOnce(moduleId, roundId, playerId, amount) {
     });
     marker = res.data.data;
   } catch {
-    // Already paid in an earlier run (or a parallel one is paying right now).
-    return Boolean(await findPayMarker(moduleId, roundId, playerId));
+    try {
+      const found = await findPayMarker(moduleId, roundId, playerId);
+      if (!found) return 'failed';
+      return found.value === 'paid' ? 'paid' : 'unclear';
+    } catch {
+      return 'unclear';
+    }
   }
+  let before = null;
+  try {
+    before = await balanceOf(playerId);
+  } catch {
+    // only used to check a failed payment
+  }
+  let paid;
   try {
     await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(data.gameServerId, playerId, { currency: amount });
-    return true;
+    paid = true;
   } catch (err) {
-    console.log(`text-royale: paying ${amount} to ${playerId} failed, retrying next minute: ${err}`);
-    await takaro.variable.variableControllerDelete(marker.id).catch(() => {});
-    return false;
+    console.log(`text-royale: paying ${amount} to ${playerId} failed: ${err}`);
+    let after = null;
+    try {
+      if (before !== null) after = await balanceOf(playerId);
+    } catch {
+      // stays unclear
+    }
+    if (after === null) return 'unclear';
+    paid = after >= before + amount;
+  }
+  if (paid) {
+    await takaro.variable.variableControllerUpdate(marker.id, { value: 'paid' }).catch((err) => console.log(`text-royale: could not mark ${playerId} paid: ${err}`));
+    return 'paid';
+  }
+  try {
+    await takaro.variable.variableControllerDelete(marker.id);
+    return 'failed';
+  } catch {
+    return 'unclear';
   }
 }
 
@@ -282,7 +385,8 @@ export function betPayouts(bets, winnerId, cutPercent) {
   if (pool <= 0) return [];
   if (winningStake <= 0) return bets.map((b) => ({ ...who(b), amount: b.amount, kind: 'betRefund' }));
   const net = afterCut(pool, cutPercent);
-  return winning.map((b) => ({ ...who(b), amount: Math.floor((net * b.amount) / winningStake), kind: 'betWin', stake: b.amount }));
+  // BigInt: net * stake can pass 2^53 with big pools, and a rounded product could pay out too much.
+  return winning.map((b) => ({ ...who(b), amount: Number((BigInt(net) * BigInt(b.amount)) / BigInt(winningStake)), kind: 'betWin', stake: b.amount }));
 }
 
 function who(p) {
@@ -412,36 +516,56 @@ export async function beginSettle(moduleId, row, state, ctx) {
 }
 
 /**
- * Pays every open payment of a settling or cancelling round. Payments that fail are retried by the
- * next cron run; after MAX_PAY_ATTEMPTS runs the round is closed and the failures are logged.
+ * Pays the open payments of a settling or cancelling round. One run pays for at most PAY_RUN_BUDGET_MS
+ * and the cron goes on next minute. Failed and unclear payments are checked again next run (an unclear
+ * one is never paid again, only its marker is read). After MAX_PAY_ATTEMPTS full passes the round is
+ * closed and what is still open is saved in royale_unpaid:<round> for an admin.
  */
 export async function finishPayments(moduleId, row, state, ctx) {
-  const attempts = (state.payAttempts || 0) + 1;
-  let current = { ...state, payAttempts: attempts };
-  row = await saveState(moduleId, row, current);
+  const startedMs = Date.now();
+  let current = { ...state, payments: state.payments.map((p) => ({ ...p })) };
   const unpaid = [];
+  let outOfTime = false;
   for (const p of current.payments) {
     if (p.done) continue;
-    if (await payOnce(moduleId, current.id, p.playerId, p.amount)) {
+    if (Date.now() - startedMs > PAY_RUN_BUDGET_MS) {
+      outOfTime = true;
+      break;
+    }
+    const result = await payOnce(moduleId, current.id, p.playerId, p.amount);
+    if (result === 'paid') {
       p.done = true;
+      delete p.unclear;
       await tellPaid(p, ctx);
     } else {
+      p.unclear = result === 'unclear';
       unpaid.push(p);
     }
   }
+  if (outOfTime) {
+    row = await saveState(moduleId, row, current);
+    return { row, state: current };
+  }
+  const attempts = (current.payAttempts || 0) + (unpaid.length ? 1 : 0);
+  current.payAttempts = attempts;
   if (unpaid.length && attempts < MAX_PAY_ATTEMPTS) {
     row = await saveState(moduleId, row, current);
     return { row, state: current };
   }
   if (unpaid.length) {
-    console.error(`text-royale: gave up paying round ${current.id}, pay by hand: ${JSON.stringify(unpaid)}`);
-  }
-  const wins = current.payments.filter((p) => p.kind === 'betWin');
-  if (current.status === 'settling' && wins.length) {
-    await broadcast(`${wins.length} spectator bet${wins.length === 1 ? '' : 's'} on ${nameOf(current, current.winnerId)} paid out.`);
+    console.error(`text-royale: gave up paying round ${current.id}, check and pay by hand: ${JSON.stringify(unpaid)}`);
+    try {
+      await takaro.variable.variableControllerCreate({ key: unpaidKey(current.id), value: JSON.stringify(unpaid), gameServerId: data.gameServerId, moduleId });
+    } catch (err) {
+      console.error(`text-royale: could not save the unpaid list: ${err}`);
+    }
   }
   current = { ...current, status: current.status === 'settling' ? 'done' : 'cancelled', finishedAt: new Date().toISOString(), unpaid };
   row = await saveState(moduleId, row, current);
+  const wins = current.payments.filter((p) => p.kind === 'betWin' && p.done);
+  if (current.status === 'done' && wins.length) {
+    await broadcast(`${wins.length} spectator bet${wins.length === 1 ? '' : 's'} on ${nameOf(current, current.winnerId)} paid out.`);
+  }
   return { row, state: current };
 }
 
