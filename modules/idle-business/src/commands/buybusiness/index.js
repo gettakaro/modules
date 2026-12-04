@@ -7,7 +7,7 @@ import {
   resolve,
   withLock,
   loadOwned,
-  saveOwned,
+  saveAfterCharge,
   charge,
   payPlayer,
   money,
@@ -35,13 +35,16 @@ async function main() {
     await charge(pog.playerId, type.buyPrice, currencyName);
     entry.owned.name = player.name;
     entry.owned.businesses[type.key] = { name: type.name, level: 1, invested: type.buyPrice };
-    try {
-      await saveOwned(pog.playerId, entry);
-    } catch (err) {
-      console.error(`idle-business: saving the purchase failed: ${err?.message ?? err}`);
+    const saved = await saveAfterCharge(pog.playerId, entry, (o) => Boolean(o.businesses[type.key]));
+    if (saved === 'unknown') {
+      // The business may exist after all: no refund (it could be a free business), an admin checks.
+      console.error(`idle-business: CHECK BY HAND: ${pog.playerId} paid ${type.buyPrice} for ${type.name}, save unclear`);
+      throw new TakaroUserError(`Buying did not finish cleanly. Check ${prefix}mybusiness, if the ${type.name} is missing tell an admin.`);
+    }
+    if (saved === 'refused') {
       const refunded = await payPlayer(pog.playerId, type.buyPrice, `refund failed purchase of ${type.name}`);
       throw new TakaroUserError(
-        refunded ? 'Buying failed. Your money was refunded, try again.' : 'Buying failed and the refund failed too. Please tell an admin.',
+        refunded === 'paid' ? 'Buying failed. Your money was refunded, try again.' : 'Buying failed and the refund failed too. Please tell an admin.',
       );
     }
   });

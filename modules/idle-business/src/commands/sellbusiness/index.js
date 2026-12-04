@@ -5,6 +5,7 @@ import {
   businessTypes,
   typedName,
   resolve,
+  keyOf,
   withLock,
   loadOwned,
   saveOwned,
@@ -21,10 +22,6 @@ async function main() {
   const { prefix, currencyName } = await loadContext();
   requireUse(pog);
 
-  let typed = typedName(chatMessage, args, prefix);
-  const confirmed = CONFIRM.test(typed);
-  typed = typed.replace(CONFIRM, '');
-
   // Current businesses first (so list numbers match businesses), then ones removed from the config.
   const { owned: preview } = await loadOwned(pog.playerId);
   const types = businessTypes(cfg);
@@ -32,6 +29,12 @@ async function main() {
   for (const [key, b] of Object.entries(preview.businesses)) {
     if (!list.some((t) => t.key === key)) list.push({ key, name: b.name });
   }
+
+  // "confirm" / "yes" at the end confirms, unless it is part of a business name ("Oh Yes").
+  let typed = typedName(chatMessage, args, prefix);
+  const rest = typed.replace(CONFIRM, '');
+  const confirmed = rest !== typed && rest.trim() !== '' && !list.some((t) => t.key === keyOf(typed));
+  if (confirmed) typed = rest;
   const target = resolve(list, typed, prefix);
 
   if (!confirmed) {
@@ -55,7 +58,13 @@ async function main() {
     entry.owned.name = player.name;
     await saveOwned(pog.playerId, entry);
 
-    if (!(await payPlayer(pog.playerId, refund, `sale of ${b.name}`))) {
+    const paid = await payPlayer(pog.playerId, refund, `sale of ${b.name}`);
+    if (paid === 'unknown') {
+      // May have arrived: giving the business back could pay twice. An admin checks by hand.
+      console.error(`idle-business: CHECK BY HAND: sale of ${b.name} (${refund}) for ${pog.playerId} unclear, business stays sold`);
+      throw new TakaroUserError('The sale did not finish cleanly. Check your wallet, if the money did not arrive tell an admin.');
+    }
+    if (paid === 'refused') {
       entry.owned.businesses[target.key] = b;
       try {
         await saveOwned(pog.playerId, entry);

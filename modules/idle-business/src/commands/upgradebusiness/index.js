@@ -7,7 +7,7 @@ import {
   resolve,
   withLock,
   loadOwned,
-  saveOwned,
+  saveAfterCharge,
   upgradeCost,
   charge,
   payPlayer,
@@ -38,13 +38,17 @@ async function main() {
     await charge(pog.playerId, cost, currencyName);
     entry.owned.name = player.name;
     entry.owned.businesses[type.key] = { name: type.name, level: owned.level + 1, invested };
-    try {
-      await saveOwned(pog.playerId, entry);
-    } catch (err) {
-      console.error(`idle-business: saving the upgrade failed: ${err?.message ?? err}`);
+    const newLevel = owned.level + 1;
+    const saved = await saveAfterCharge(pog.playerId, entry, (o) => (o.businesses[type.key]?.level ?? 0) >= newLevel);
+    if (saved === 'unknown') {
+      // The new level may be saved after all: no refund, an admin checks.
+      console.error(`idle-business: CHECK BY HAND: ${pog.playerId} paid ${cost} to upgrade ${type.name} to ${newLevel}, save unclear`);
+      throw new TakaroUserError(`Upgrading did not finish cleanly. Check ${prefix}mybusiness, if the level did not go up tell an admin.`);
+    }
+    if (saved === 'refused') {
       const refunded = await payPlayer(pog.playerId, cost, `refund failed upgrade of ${type.name}`);
       throw new TakaroUserError(
-        refunded ? 'Upgrading failed. Your money was refunded, try again.' : 'Upgrading failed and the refund failed too. Please tell an admin.',
+        refunded === 'paid' ? 'Upgrading failed. Your money was refunded, try again.' : 'Upgrading failed and the refund failed too. Please tell an admin.',
       );
     }
     return { cost, level: owned.level + 1 };

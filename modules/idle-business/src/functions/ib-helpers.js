@@ -64,9 +64,12 @@ export function oneLine(text) {
 
 /** "Bunker  Bar!" -> "bunker bar". Used to match typed names and as the stored key. */
 export function keyOf(name) {
+  // Any script works ("Бар", "Café" -> "cafe"); accents are dropped so they need not be typed.
   return String(name ?? '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .normalize('NFKD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 }
 
@@ -275,6 +278,24 @@ export async function addPending(gameServerId, moduleId, playerId, amount) {
   return Number(res.data.data.value);
 }
 
+// ---- API answers ---------------------------------------------------------------------------
+
+function httpStatus(err) {
+  const status = err?.response?.status ?? err?.status;
+  if (status) return Number(status);
+  const match = /status code (\d{3})/.exec(String(err?.message ?? ''));
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * True only for a clear refusal (4xx, not a timeout): then nothing happened. Any other error
+ * (timeout, 5xx, network) may still have gone through, so it must never be undone automatically.
+ */
+export function wasRefused(err) {
+  const status = httpStatus(err);
+  return status !== null && status >= 400 && status < 500 && status !== 408;
+}
+
 // ---- gates ---------------------------------------------------------------------------------
 
 /**
@@ -290,7 +311,8 @@ export async function tryLock(playerId) {
     moduleId: data.module.moduleId,
     playerId,
   });
-  return Number(res.data.data.value) === 1 ? res.data.data : null;
+  if (Number(res.data.data.value) !== 1) return null;
+  return { ...res.data.data, takenAtMs: Date.now() };
 }
 
 export async function takeLock(playerId) {
@@ -301,6 +323,8 @@ export async function takeLock(playerId) {
 
 export async function releaseLock(lock) {
   if (!lock) return;
+  // Past its expiry the row may already be someone else's lock (an expired row is reused): leave it.
+  if (lock.takenAtMs && Date.now() - lock.takenAtMs > LOCK_TTL_MS - 5000) return;
   try {
     await takaro.variable.variableControllerDelete(lock.id);
   } catch (err) {
@@ -324,9 +348,11 @@ export async function withLock(playerId, fn) {
  */
 export async function takeTick(gameServerId, moduleId, minutes, nowMs) {
   const intervalMs = minutes * 60000;
-  const index = Math.floor(nowMs / intervalMs);
+  // Keyed by the minute the interval starts, not its length: changing the interval mid-round
+  // does not pay that round again.
+  const startMinute = Math.floor(nowMs / intervalMs) * minutes;
   const res = await takaro.variable.variableControllerIncrement({
-    key: `${TICK_PREFIX}:${minutes}:${index}`,
+    key: `${TICK_PREFIX}:${startMinute}`,
     amount: 1,
     expiresAt: new Date(nowMs + 2 * intervalMs + 60000).toISOString(),
     gameServerId,
@@ -354,23 +380,56 @@ export async function charge(playerId, amount, currencyName) {
   try {
     await takaro.playerOnGameserver.playerOnGameServerControllerDeductCurrency(data.gameServerId, playerId, { currency: amount });
   } catch (err) {
-    console.log(`idle-business: charging ${amount} failed: ${err?.message ?? err}`);
-    throw new TakaroUserError(tooPoor);
+    if (wasRefused(err)) {
+      console.log(`idle-business: charging ${amount} refused: ${err?.message ?? err}`);
+      throw new TakaroUserError(tooPoor);
+    }
+    // May have been taken: nothing is handed out, an admin checks the wallet.
+    console.error(`idle-business: charging ${amount} from ${playerId} gave no clear answer, check by hand: ${err?.message ?? err}`);
+    throw new TakaroUserError('The payment did not finish cleanly, nothing was bought. If money left your wallet, tell an admin.');
   }
 }
 
 /**
  * Pays a player once. No retry: a call that timed out may still have paid, and a retry would pay twice.
- * Never throws: false (and an admin log line) when the call failed.
+ * Never throws. 'paid' | 'refused' (clear 4xx, nothing paid: safe to undo) | 'unknown' (may have paid:
+ * never undo, an admin checks by hand).
  */
 export async function payPlayer(playerId, amount, why) {
-  if (!Number.isSafeInteger(amount) || amount <= 0) return true;
+  if (!Number.isSafeInteger(amount) || amount <= 0) return 'paid';
   try {
     await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(data.gameServerId, playerId, { currency: amount });
-    return true;
+    return 'paid';
   } catch (err) {
-    console.error(`idle-business: paying ${amount} to ${playerId} (${why}) failed, check by hand: ${err?.message ?? err}`);
-    return false;
+    const refused = wasRefused(err);
+    console.error(
+      `idle-business: paying ${amount} to ${playerId} (${why}) ${refused ? 'was refused' : 'gave no clear answer, check by hand'}: ${err?.message ?? err}`,
+    );
+    return refused ? 'refused' : 'unknown';
+  }
+}
+
+/**
+ * Saves owned businesses after the player was charged. 'saved' | 'refused' (clear 4xx: refund is safe) |
+ * 'unknown' (the write may have landed: no refund, an admin checks). A failed save is read back once
+ * so a write that did land counts as saved.
+ */
+export async function saveAfterCharge(playerId, entry, isSaved) {
+  try {
+    await saveOwned(playerId, entry);
+    return 'saved';
+  } catch (err) {
+    if (wasRefused(err)) {
+      console.error(`idle-business: saving for ${playerId} was refused: ${err?.message ?? err}`);
+      return 'refused';
+    }
+    console.error(`idle-business: saving for ${playerId} gave no clear answer: ${err?.message ?? err}`);
+    try {
+      if (isSaved((await loadOwned(playerId)).owned)) return 'saved';
+    } catch (readErr) {
+      console.error(`idle-business: reading back for ${playerId} failed: ${readErr?.message ?? readErr}`);
+    }
+    return 'unknown';
   }
 }
 

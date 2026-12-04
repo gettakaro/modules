@@ -32,6 +32,11 @@ function seedPending(t: ModuleTest, playerId: string, amount: number) {
   t.variables.insert({ key: 'ib_pending', value: String(amount), gameServerId: t.gameServerId, moduleId: t.moduleId, playerId });
 }
 
+/** A clear API refusal (4xx): nothing happened, so undoing is safe. */
+function refused(message = 'Request failed with status code 400') {
+  return Object.assign(new Error(message), { response: { status: 400 } });
+}
+
 const LEMON = { 'lemonade stand': { name: 'Lemonade Stand', level: 1, invested: 500 } };
 
 const tests = [
@@ -188,13 +193,13 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'buybusiness refunds when saving the business fails',
+    name: 'buybusiness refunds when saving the business is refused',
     module: MODULE,
     settings: ECONOMY_ON,
     permissions: USE,
     currency: 600,
     setup: function () {
-      this.client.stubs.variable.variableControllerCreate!.rejects(new Error('database down'));
+      this.client.stubs.variable.variableControllerCreate!.rejects(refused());
     },
     test: async function () {
       const r = await this.runCommand('buybusiness', { business: 'lemonade' }, { chatMessage: '/buybusiness lemonade' });
@@ -307,7 +312,7 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'sellbusiness gives the business back when paying fails',
+    name: 'sellbusiness gives the business back when paying is refused',
     module: MODULE,
     settings: ECONOMY_ON,
     permissions: USE,
@@ -316,7 +321,7 @@ const tests = [
       seedOwned(this, this.pog.playerId, LEMON);
     },
     test: async function () {
-      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.rejects(new Error('down'));
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.rejects(refused());
       const r = await this.runCommand('sellbusiness', { business: 'lemonade' }, { chatMessage: '/sellbusiness lemonade confirm' });
       expect(this.userError(r)).to.equal('Selling failed. You still own your business, try again later.');
       expect(ownedOf(this, this.pog.playerId).businesses['lemonade stand'].level).to.equal(1);
@@ -405,7 +410,7 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'collect keeps the earnings when paying fails',
+    name: 'collect keeps the earnings when paying is refused',
     module: MODULE,
     settings: ECONOMY_ON,
     permissions: USE,
@@ -414,7 +419,7 @@ const tests = [
       seedPending(this, this.pog.playerId, 300);
     },
     test: async function () {
-      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.rejects(new Error('down'));
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.rejects(refused());
       const r = await this.runCommand('collect');
       expect(this.userError(r)).to.equal('Paying out failed. Your earnings are kept, try again later.');
       expect(pendingOf(this, this.pog.playerId)).to.equal(300);
@@ -428,7 +433,7 @@ const tests = [
     module: MODULE,
     settings: ECONOMY_ON,
     now: NOW,
-    permissions: [{ permission: 'IDLE_BUSINESS_VIP_BONUS', count: 25 }],
+    permissions: [...USE, { permission: 'IDLE_BUSINESS_VIP_BONUS', count: 25 }],
     otherPlayers: [{ name: 'Offline', online: false }, { name: 'NoBiz' }],
     setup: function () {
       seedOwned(this, this.pog.playerId, {
@@ -455,7 +460,7 @@ const tests = [
     module: MODULE,
     settings: ECONOMY_ON,
     now: NOW,
-    permissions: [],
+    permissions: USE,
     userConfig: { maxUncollectedHours: 1 },
     setup: function () {
       seedOwned(this, this.pog.playerId, LEMON);
@@ -488,7 +493,7 @@ const tests = [
     module: MODULE,
     settings: ECONOMY_ON,
     now: NOW,
-    permissions: [],
+    permissions: USE,
     otherPlayers: [{ name: 'Other' }],
     setup: function () {
       seedOwned(this, this.pog.playerId, LEMON);
@@ -534,7 +539,7 @@ const tests = [
     module: MODULE,
     settings: ECONOMY_ON,
     now: NOW,
-    permissions: [],
+    permissions: USE,
     userConfig: { maxUncollectedHours: 1 },
     setup: function () {
       seedOwned(this, this.pog.playerId, LEMON);
@@ -548,14 +553,14 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'upgradebusiness refunds when saving the new level fails',
+    name: 'upgradebusiness refunds when saving the new level is refused',
     module: MODULE,
     settings: ECONOMY_ON,
     permissions: USE,
     currency: 1000,
     setup: function () {
       seedOwned(this, this.pog.playerId, LEMON);
-      this.client.stubs.variable.variableControllerUpdate!.rejects(new Error('database down'));
+      this.client.stubs.variable.variableControllerUpdate!.rejects(refused());
     },
     test: async function () {
       const r = await this.runCommand('upgradebusiness', { business: 'lemonade' }, { chatMessage: '/upgradebusiness lemonade' });
@@ -633,7 +638,228 @@ const tests = [
       expect(this.pms()).to.deep.equal(['You own no businesses yet. Type /businesses to see what you can buy.']);
     },
   }),
+  // ---------------- unclear API answers (timeouts): never undo, never pay twice ----------------
+  createModuleTest({
+    name: 'collect whose payout times out keeps the balance spent, so it cannot be collected twice',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: USE,
+    currency: 0,
+    setup: function () {
+      seedPending(this, this.pog.playerId, 300);
+    },
+    test: async function () {
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.rejects(new Error('timeout of 10000ms exceeded'));
+      const r = await this.runCommand('collect');
+      expect(this.userError(r)).to.equal('The payout did not finish cleanly. Check your wallet, if the money did not arrive tell an admin.');
+      expect(pendingOf(this, this.pog.playerId)).to.equal(0);
+      const again = await this.runCommand('collect');
+      expect(this.userError(again)).to.equal('Nothing to collect yet. Your businesses earn while you are online.');
+    },
+  }),
+
+  createModuleTest({
+    name: 'sellbusiness whose refund times out keeps the business sold, so it cannot be sold twice',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: USE,
+    currency: 0,
+    setup: function () {
+      seedOwned(this, this.pog.playerId, LEMON);
+    },
+    test: async function () {
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.rejects(new Error('socket hang up'));
+      const r = await this.runCommand('sellbusiness', { business: 'lemonade' }, { chatMessage: '/sellbusiness lemonade confirm' });
+      expect(this.userError(r)).to.equal('The sale did not finish cleanly. Check your wallet, if the money did not arrive tell an admin.');
+      expect(ownedOf(this, this.pog.playerId).businesses).to.deep.equal({});
+    },
+  }),
+
+  createModuleTest({
+    name: 'buybusiness whose save times out but landed counts as bought, no refund',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: USE,
+    currency: 600,
+    test: async function () {
+      const t = this;
+      this.client.stubs.variable.variableControllerCreate!.callsFake(async (input) => {
+        t.variables.insert({ key: input!.key, value: input!.value, gameServerId: input!.gameServerId, moduleId: input!.moduleId, playerId: input!.playerId });
+        throw new Error('timeout of 10000ms exceeded');
+      });
+      const r = await this.runCommand('buybusiness', { business: 'lemonade' }, { chatMessage: '/buybusiness lemonade' });
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
+      expect(ownedOf(this, this.pog.playerId).businesses['lemonade stand'].level).to.equal(1);
+    },
+  }),
+
+  createModuleTest({
+    name: 'buybusiness whose save gives no clear answer does not refund (admin checks)',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: USE,
+    currency: 600,
+    setup: function () {
+      this.client.stubs.variable.variableControllerCreate!.rejects(new Error('Request failed with status code 502'));
+    },
+    test: async function () {
+      const r = await this.runCommand('buybusiness', { business: 'lemonade' }, { chatMessage: '/buybusiness lemonade' });
+      expect(this.userError(r)).to.equal('Buying did not finish cleanly. Check /mybusiness, if the Lemonade Stand is missing tell an admin.');
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
+      expect(r.logs.some((l) => String(l.msg).includes('CHECK BY HAND'))).to.be.true;
+    },
+  }),
+
+  createModuleTest({
+    name: 'upgradebusiness whose save gives no clear answer does not refund',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: USE,
+    currency: 1000,
+    setup: function () {
+      seedOwned(this, this.pog.playerId, LEMON);
+      this.client.stubs.variable.variableControllerUpdate!.rejects(new Error('timeout of 10000ms exceeded'));
+    },
+    test: async function () {
+      const r = await this.runCommand('upgradebusiness', { business: 'lemonade' }, { chatMessage: '/upgradebusiness lemonade' });
+      expect(this.userError(r)).to.equal('Upgrading did not finish cleanly. Check /mybusiness, if the level did not go up tell an admin.');
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(200);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a charge with no clear answer hands nothing out',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: USE,
+    currency: 600,
+    setup: function () {
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerDeductCurrency!.rejects(new Error('timeout of 10000ms exceeded'));
+    },
+    test: async function () {
+      const r = await this.runCommand('buybusiness', { business: 'lemonade' }, { chatMessage: '/buybusiness lemonade' });
+      expect(this.userError(r)).to.equal('The payment did not finish cleanly, nothing was bought. If money left your wallet, tell an admin.');
+      expect(ownedOf(this, this.pog.playerId)).to.equal(null);
+    },
+  }),
+
+  // ---------------- locks ----------------
+  createModuleTest({
+    name: 'a lock left by a crashed run expires and does not block the player',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: USE,
+    currency: 0,
+    setup: function () {
+      seedPending(this, this.pog.playerId, 50);
+      this.variables.insert({
+        key: 'ib_lock',
+        value: '1',
+        expiresAt: new Date(Date.now() - 1000).toISOString(),
+        gameServerId: this.gameServerId,
+        moduleId: this.moduleId,
+        playerId: this.pog.playerId,
+      });
+    },
+    test: async function () {
+      const r = await this.runCommand('collect');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(50);
+    },
+  }),
+
+  // ---------------- cron extras ----------------
+  createModuleTest({
+    name: 'earn skips players without the play permission',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    now: NOW,
+    permissions: [],
+    setup: function () {
+      seedOwned(this, this.pog.playerId, LEMON);
+    },
+    test: async function () {
+      await this.runCronJob('earn');
+      expect(pendingOf(this, this.pog.playerId)).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'changing the interval does not pay the current round again',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    now: NOW,
+    permissions: USE,
+    userConfig: { incomeIntervalMinutes: 30 },
+    setup: function () {
+      seedOwned(this, this.pog.playerId, LEMON);
+      // the 60-minute round starting at NOW was already paid
+      this.variables.insert({ key: `ib_tick:${NOW.getTime() / 60000}`, value: '1', gameServerId: this.gameServerId, moduleId: this.moduleId });
+    },
+    test: async function () {
+      await this.runCronJob('earn');
+      expect(pendingOf(this, this.pog.playerId)).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'earn pays many online owners in batches',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    now: NOW,
+    permissions: USE,
+    otherPlayers: Array.from({ length: 12 }, (_, i) => ({ name: `P${i}` })),
+    setup: function () {
+      seedOwned(this, this.pog.playerId, LEMON);
+      for (const o of this.otherPlayers) seedOwned(this, o.pog.playerId, LEMON, o.player.name);
+    },
+    test: async function () {
+      const r = await this.runCronJob('earn');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(pendingOf(this, this.pog.playerId)).to.equal(10);
+      for (const o of this.otherPlayers) expect(pendingOf(this, o.pog.playerId)).to.equal(10);
+    },
+  }),
+
+  // ---------------- names ----------------
+  createModuleTest({
+    name: 'sellbusiness: a name ending in "yes" shows the preview, "confirm" sells',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: USE,
+    currency: 0,
+    userConfig: { businesses: [{ name: 'Oh Yes', buyPrice: 100, incomePerInterval: 1 }] },
+    setup: function () {
+      seedOwned(this, this.pog.playerId, { 'oh yes': { name: 'Oh Yes', level: 1, invested: 100 } });
+    },
+    test: async function () {
+      const preview = await this.runCommand('sellbusiness', { business: 'oh' }, { chatMessage: '/sellbusiness oh yes' });
+      expect(preview.success, JSON.stringify(preview.logs)).to.be.true;
+      expect(ownedOf(this, this.pog.playerId).businesses['oh yes'].level).to.equal(1);
+      const sell = await this.runCommand('sellbusiness', { business: 'oh' }, { chatMessage: '/sellbusiness oh yes confirm' });
+      expect(sell.success, JSON.stringify(sell.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(50);
+    },
+  }),
+
+  createModuleTest({
+    name: 'business names in any script can be bought',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    permissions: USE,
+    currency: 100,
+    userConfig: { businesses: [{ name: 'Бар', buyPrice: 10, incomePerInterval: 1 }, { name: 'Café', buyPrice: 20, incomePerInterval: 1 }] },
+    test: async function () {
+      const a = await this.runCommand('buybusiness', { business: 'бар' }, { chatMessage: '/buybusiness бар' });
+      expect(a.success, JSON.stringify(a.logs)).to.be.true;
+      const b = await this.runCommand('buybusiness', { business: 'cafe' }, { chatMessage: '/buybusiness cafe' });
+      expect(b.success, JSON.stringify(b.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(70);
+    },
+  }),
 ];
+
 
 describe('idle-business', () => {
   for (const t of tests) t.run();

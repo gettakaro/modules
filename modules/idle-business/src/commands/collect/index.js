@@ -16,9 +16,21 @@ async function main() {
       await addPending(gameServerId, mod.moduleId, pog.playerId, amount);
       throw new TakaroUserError('Your earnings are busy, try again in a moment.');
     }
-    if (!(await payPlayer(pog.playerId, amount, 'collect'))) {
-      await addPending(gameServerId, mod.moduleId, pog.playerId, amount);
+    const paid = await payPlayer(pog.playerId, amount, 'collect');
+    if (paid === 'refused') {
+      // Clearly not paid: put the earnings back.
+      try {
+        await addPending(gameServerId, mod.moduleId, pog.playerId, amount);
+      } catch (err) {
+        console.error(`idle-business: NOT RESTORED, fix by hand: ${amount} uncollected for ${pog.playerId}: ${err?.message ?? err}`);
+        throw new TakaroUserError('Paying out failed and your earnings could not be put back. Please tell an admin.');
+      }
       throw new TakaroUserError('Paying out failed. Your earnings are kept, try again later.');
+    }
+    if (paid === 'unknown') {
+      // May have arrived: putting it back could pay twice. An admin checks by hand.
+      console.error(`idle-business: CHECK BY HAND: collect of ${amount} for ${pog.playerId} unclear, balance kept at 0`);
+      throw new TakaroUserError('The payout did not finish cleanly. Check your wallet, if the money did not arrive tell an admin.');
     }
     return amount;
   });
