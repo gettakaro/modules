@@ -128,8 +128,12 @@ async function log(ctx) {
   }
   await ctx.pm(`Last ${Math.min(MAX_LOG, rows.length)} of ${rows.length} redemptions:`);
   for (const r of rows.slice(0, MAX_LOG)) {
-    const failed = r.itemsFailed > 0 ? ` (${r.itemsFailed} item(s) not given yet)` : '';
-    await ctx.pm(`${formatDate(r.at)}: ${r.name} redeemed ${r.code}, ${r.currency} ${currency}${failed}.`);
+    const notes = [];
+    if (r.payUnknown) notes.push(`${currency} payout unclear, check the balance`);
+    if (r.itemsFailed > 0) notes.push(`${r.itemsFailed} item(s) not given yet`);
+    if (r.itemsUnclear > 0) notes.push(`${r.itemsUnclear} item(s) maybe not given`);
+    const extra = notes.length > 0 ? ` (${notes.join('; ')})` : '';
+    await ctx.pm(`${formatDate(r.at)}: ${r.name} redeemed ${r.code}, ${r.currency} ${currency}${extra}.`);
   }
 }
 
@@ -173,7 +177,9 @@ async function main() {
       if (def.source === 'config') {
         throw new TakaroUserError(`Code ${def.code} is defined in the module config. Remove it there, or use ${prefix}promo disable ${def.code}.`);
       }
-      await deleteCode(gameServerId, mod.moduleId, def);
+      if (!(await deleteCode(gameServerId, mod.moduleId, def))) {
+        throw new TakaroUserError(`Code ${def.code} could not be deleted, it still works. Please try again.`);
+      }
       await pog.pm(`Code ${def.code} deleted. Its redemptions stay in ${prefix}promo log.`);
       return;
     }

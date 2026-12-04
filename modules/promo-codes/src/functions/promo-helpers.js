@@ -247,6 +247,7 @@ export function safeReward(def, config) {
   const currency = wholeNumber(def.currency ?? 0, Number.MAX_SAFE_INTEGER);
   if (currency === null) return { error: 'its currency amount is not a whole number' };
   if (currency > cap) return { error: `its currency (${currency}) is above the cap of ${cap}` };
+  if (wholeNumber(def.maxUses ?? 0, Number.MAX_SAFE_INTEGER) === null) return { error: 'its max uses is not a whole number' };
   const items = cleanItems(def.items);
   if (currency === 0 && items.length === 0) return { error: 'it has no reward set' };
   return { reward: { currency, items } };
@@ -271,11 +272,12 @@ export async function createCode(gameServerId, moduleId, def) {
   }
 }
 
-/** Deletes a chat-made code, its disabled flag and its counter. Redemptions stay as the log. */
+/** Deletes a chat-made code, its disabled flag and its counter. Redemptions stay as the log. False when the code itself could not be deleted. */
 export async function deleteCode(gameServerId, moduleId, def) {
-  await deleteRow(def.row);
+  if (!(await deleteRow(def.row))) return false;
   await deleteRow(def.offRow);
   await deleteRow(await findOne(gameServerId, moduleId, usesKey(def.code, def.id)));
+  return true;
 }
 
 export async function setDisabled(gameServerId, moduleId, def, disabled) {
@@ -387,8 +389,10 @@ async function balanceOf(gameServerId, playerId) {
 }
 
 /**
- * Pays currency. Returns true | false | 'unknown'. When the call fails the balance is read again:
- * a timeout can still have paid, and "not paid" would then let the player redeem twice.
+ * Pays currency. Returns true | false | 'unknown'. false only when the API refused the call (4xx): then
+ * nothing was paid. On a timeout or 5xx the add may still have gone through, so the balance is read again:
+ * a rise of at least the amount means paid, anything else is 'unknown' (the player may have spent coins
+ * meanwhile, and "not paid" would then let the player redeem twice).
  */
 export async function payCurrency(gameServerId, playerId, amount) {
   let before = null;
@@ -402,18 +406,25 @@ export async function payCurrency(gameServerId, playerId, amount) {
     return true;
   } catch (err) {
     console.error(`promo-codes: add currency to ${playerId} failed: ${err}`);
+    const status = httpStatus(err);
+    if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) return false;
     if (before === null) return 'unknown';
     try {
-      return (await balanceOf(gameServerId, playerId)) >= before + amount;
+      return (await balanceOf(gameServerId, playerId)) >= before + amount ? true : 'unknown';
     } catch {
       return 'unknown';
     }
   }
 }
 
-/** Gives items one by one (sequential: the sandbox caps parallel requests). Returns the failed ones. */
+/**
+ * Gives items one by one (sequential: the sandbox caps parallel requests). Returns { failed, unclear }:
+ * failed = the API answered with an error (not given, safe to try again); unclear = no answer (timeout,
+ * network), so the item may have arrived and is not tried again (that could give it twice).
+ */
 export async function giveItems(gameServerId, playerId, items) {
   const failed = [];
+  const unclear = [];
   for (const item of items) {
     try {
       await takaro.gameserver.gameServerControllerGiveItem(gameServerId, playerId, {
@@ -423,10 +434,11 @@ export async function giveItems(gameServerId, playerId, items) {
       });
     } catch (err) {
       console.error(`promo-codes: give ${item.amount}x ${item.item} to ${playerId} failed: ${err}`);
-      failed.push(item);
+      if (httpStatus(err)) failed.push(item);
+      else unclear.push(item);
     }
   }
-  return failed;
+  return { failed, unclear };
 }
 
 export async function queueItems(gameServerId, moduleId, playerId, items, tag, attempts = 0) {
@@ -448,7 +460,7 @@ export async function queueItems(gameServerId, moduleId, playerId, items, tag, a
 /**
  * Gives queued items to a player who just joined. Each row is deleted BEFORE its items are given: the
  * delete succeeds only once, so two join hooks at the same time cannot both deliver it.
- * Returns { delivered, requeued, dropped }.
+ * Returns { delivered, requeued, dropped } (dropped also counts items whose delivery is unclear).
  */
 export async function deliverPending(gameServerId, moduleId, playerId, nowMs) {
   const rows = (
@@ -465,8 +477,9 @@ export async function deliverPending(gameServerId, moduleId, playerId, nowMs) {
       continue;
     }
     if (items.length === 0) continue;
-    const failed = await giveItems(gameServerId, playerId, items);
-    result.delivered += items.length - failed.length;
+    const { failed, unclear } = await giveItems(gameServerId, playerId, items);
+    result.delivered += items.length - failed.length - unclear.length;
+    result.dropped += unclear.length;
     if (failed.length === 0) continue;
     const attempts = (Number(value.attempts) || 0) + 1;
     if (attempts >= MAX_PENDING_ATTEMPTS) {
@@ -526,6 +539,8 @@ export async function redemptions(gameServerId, moduleId, def) {
         name: value.name || row.playerId,
         currency: Number(value.currency) || 0,
         itemsFailed: Number(value.itemsFailed) || 0,
+        itemsUnclear: Number(value.itemsUnclear) || 0,
+        payUnknown: Boolean(value.payUnknown),
       };
     })
     .sort((a, b) => b.at - a.at);

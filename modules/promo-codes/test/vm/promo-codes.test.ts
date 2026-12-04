@@ -188,14 +188,14 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'failed payout releases both gates; retry pays once',
+    name: 'refused payout (4xx) releases both gates; retry pays once',
     module: MODULE,
     now: NOW,
     permissions: REDEEM,
     userConfig: { codes: [{ code: 'RETRY', currency: 70, maxUses: 1 }] },
     test: async function () {
       const add = this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!;
-      add.onFirstCall().rejects(new Error('Request failed with status code 500'));
+      add.onFirstCall().rejects(new Error('Request failed with status code 400'));
       await fails(
         this,
         me(this),
@@ -214,16 +214,141 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'payout of unknown outcome keeps the claim (never pays twice)',
+    name: 'payout of unknown outcome keeps the claim (never pays twice), still gives the items, flags it in the log',
+    module: MODULE,
+    now: NOW,
+    permissions: BOTH,
+    userConfig: { codes: [{ code: 'MAYBE', currency: 70, items: [{ item: 'medkit', amount: 2 }] }] },
+    test: async function () {
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerGetOne!.rejects(new Error('Request failed with status code 500'));
+      const add = this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!;
+      add.onFirstCall().rejects(new Error('timeout'));
+      const give = this.client.stubs.gameserver.gameServerControllerGiveItem!;
+      await ok(this, me(this), 'redeem', '/redeem MAYBE');
+      expect(pmsOf(this, me(this))).to.deep.equal(['Code MAYBE had a problem and the test coin may not have arrived. Please tell an admin.']);
+      expect(give.callCount).to.equal(1);
+      expect(JSON.parse(rows(this, 'promo_claim:MAYBE')[0].value).payUnknown).to.equal(true);
+      await fails(this, me(this), 'redeem', '/redeem MAYBE', 'You already redeemed code MAYBE.');
+      expect(add.callCount).to.equal(1);
+      expect(give.callCount).to.equal(1);
+      this.client.messages.length = 0;
+      await ok(this, me(this), 'promo', '/promo log');
+      expect(pmsOf(this, me(this)).at(-1)).to.equal(
+        '2026-12-04 12:00 UTC: Test player redeemed MAYBE, 70 test coin (test coin payout unclear, check the balance).',
+      );
+    },
+  }),
+
+  createModuleTest({
+    name: 'a 5xx payout that committed while the player spent coins is not paid twice',
     module: MODULE,
     now: NOW,
     permissions: REDEEM,
-    userConfig: { codes: [{ code: 'MAYBE', currency: 70 }] },
+    userConfig: { codes: [{ code: 'SPEND', currency: 500 }] },
     test: async function () {
-      this.client.stubs.playerOnGameserver.playerOnGameServerControllerGetOne!.rejects(new Error('Request failed with status code 500'));
-      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.onFirstCall().rejects(new Error('timeout'));
-      await fails(this, me(this), 'redeem', '/redeem MAYBE', 'Code MAYBE had a problem and the test coin may not have arrived. Please tell an admin.');
-      await fails(this, me(this), 'redeem', '/redeem MAYBE', 'You already redeemed code MAYBE.');
+      const add = this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!;
+      const t = this;
+      add.onFirstCall().callsFake(async (_gs: string, pid: string) => {
+        // The add commits, the player spends 450 at the same time, then the call errors.
+        t.currency.add(pid, 500);
+        t.currency.deduct(pid, 450);
+        throw new Error('Request failed with status code 502');
+      });
+      await ok(this, me(this), 'redeem', '/redeem SPEND');
+      expect(pmsOf(this, me(this))).to.deep.equal(['Code SPEND had a problem and the test coin may not have arrived. Please tell an admin.']);
+      await fails(this, me(this), 'redeem', '/redeem SPEND', 'You already redeemed code SPEND.');
+      expect(balance(this, me(this))).to.equal(50);
+      expect(rows(this, 'promo_claim:SPEND').length).to.equal(1);
+    },
+  }),
+
+  createModuleTest({
+    name: 'promo delete that fails says so (the code keeps working)',
+    module: MODULE,
+    now: NOW,
+    permissions: BOTH,
+    test: async function () {
+      await ok(this, me(this), 'promo', '/promo create LEAK 10');
+      this.client.stubs.variable.variableControllerDelete!.onFirstCall().rejects(new Error('Request failed with status code 500'));
+      await fails(this, me(this), 'promo', '/promo delete LEAK', 'Code LEAK could not be deleted, it still works. Please try again.');
+      await ok(this, me(this), 'promo', '/promo delete LEAK');
+      await fails(this, me(this), 'redeem', '/redeem LEAK', 'Code LEAK does not exist. Check the spelling.');
+    },
+  }),
+
+  createModuleTest({
+    name: 'an item give that times out is not queued again (could give twice) and is flagged',
+    module: MODULE,
+    now: NOW,
+    permissions: REDEEM,
+    userConfig: { codes: [{ code: 'KIT2', currency: 0, items: [{ item: 'medkit', amount: 1 }, { item: 'ammo', amount: 10 }] }] },
+    test: async function () {
+      const give = this.client.stubs.gameserver.gameServerControllerGiveItem!;
+      give.onFirstCall().rejects(new Error('timeout of 10000ms exceeded'));
+      give.onSecondCall().rejects(new Error('Request failed with status code 400'));
+      await ok(this, me(this), 'redeem', '/redeem KIT2');
+      expect(pmsOf(this, me(this))).to.deep.equal([
+        'Code KIT2 redeemed: 1x medkit, 10x ammo.',
+        '1 item(s) could not be given right now. You get them when you join next time.',
+        '1 item(s) may not have been given. Please tell an admin.',
+      ]);
+      const claim = JSON.parse(rows(this, 'promo_claim:KIT2')[0].value);
+      expect(claim.itemsFailed).to.equal(1);
+      expect(claim.itemsUnclear).to.equal(1);
+      const pending = rows(this, 'promo_pending:');
+      expect(pending.length).to.equal(1);
+      expect(JSON.parse(pending[0].value).items).to.deep.equal([{ item: 'ammo', amount: 10 }]);
+      give.reset();
+      give.resolves({ data: { data: {} } } as any);
+      await this.runHook('promo-join');
+      expect(give.callCount).to.equal(1);
+      expect(give.firstCall.args[2]).to.deep.equal({ name: 'ammo', amount: 10, quality: '' });
+    },
+  }),
+
+  createModuleTest({
+    name: 'a failed payout while others race for the last use never pays more than max uses',
+    module: MODULE,
+    now: NOW,
+    permissions: REDEEM,
+    otherPlayers: twoPlayers,
+    userConfig: { codes: [{ code: 'ONE', currency: 40, maxUses: 1 }] },
+    test: async function () {
+      const add = this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!;
+      add.onFirstCall().rejects(new Error('Request failed with status code 400'));
+      const bob = other(this, 0);
+      const carol = other(this, 1);
+      const runs = [];
+      for (const who of [bob, carol, me(this), bob, carol, me(this)]) {
+        actAs(this, who);
+        runs.push(this.runCommand('redeem', {}, { chatMessage: '/redeem ONE' }));
+      }
+      await Promise.all(runs);
+      // Late retries after the dust settles.
+      for (const who of [bob, carol, me(this)]) await run(this, who, 'redeem', '/redeem ONE');
+      const total = balance(this, bob) + balance(this, carol) + balance(this, me(this));
+      expect(total).to.equal(40);
+      expect(rows(this, 'promo_claim:ONE').length).to.equal(1);
+      expect(rows(this, 'promo_uses:ONE')[0].value).to.equal('1');
+    },
+  }),
+
+  createModuleTest({
+    name: 'a code with a broken max uses is refused (not treated as unlimited)',
+    module: MODULE,
+    now: NOW,
+    permissions: REDEEM,
+    setup: function () {
+      this.variables.insert({
+        key: 'promo_def:HALF',
+        value: JSON.stringify({ id: '1', code: 'HALF', currency: 10, maxUses: -3, expiresAt: null, items: [] }),
+        gameServerId: this.gameServerId,
+        moduleId: this.moduleId,
+      });
+    },
+    test: async function () {
+      await fails(this, me(this), 'redeem', '/redeem HALF', 'Code HALF is not set up correctly. Please tell an admin.');
+      expect(balance(this, me(this))).to.equal(0);
     },
   }),
 
@@ -287,6 +412,9 @@ const tests = [
       await fails(t, me(t), 'promo', '/promo create GOOD 1.5', 'The amount must be a whole number from 0 to 1000.');
       await fails(t, me(t), 'promo', '/promo create GOOD 1001', 'The amount must be a whole number from 0 to 1000.');
       await fails(t, me(t), 'promo', '/promo create GOOD 0', 'Give the code a currency amount, items, or both.');
+      await fails(t, me(t), 'promo', '/promo create GOOD 1e20', 'The amount must be a whole number from 0 to 1000.');
+      await fails(t, me(t), 'promo', '/promo create GOOD NaN', 'The amount must be a whole number from 0 to 1000.');
+      await fails(t, me(t), 'promo', '/promo create GOOD 5 99999999', 'Max uses must be a whole number (0 = no limit).');
       await fails(t, me(t), 'promo', '/promo create GOOD 5 -1', 'Max uses must be a whole number (0 = no limit).');
       await fails(t, me(t), 'promo', '/promo create GOOD 5 0 x', 'Days must be a whole number from 0 to 3650 (0 = never expires).');
       await fails(t, me(t), 'promo', '/promo create GOOD 5 0 0 gun:0', 'Item "gun:0": the amount must be a whole number from 1 to 100000.');

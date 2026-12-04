@@ -605,7 +605,7 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "861dd9514bc4904fa5a9d39edbe142d77252d58ff7dadff7905aba31a7739419",
+          "sha256": "b089412bee88d4312c8d337a17c09342155f95259566a859baf6847500e611cd",
           "requiredCapabilities": [
             "items.give"
           ]

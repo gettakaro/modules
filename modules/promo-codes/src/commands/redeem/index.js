@@ -71,6 +71,7 @@ async function main() {
     throw new TakaroUserError(`Code ${code} is all used up.`);
   }
 
+  let payUnknown = false;
   if (reward.currency > 0) {
     const paid = await payCurrency(gameServerId, pog.playerId, reward.currency);
     if (paid === false) {
@@ -83,37 +84,44 @@ async function main() {
           : `Code ${code} could not be paid out. Please tell an admin.`,
       );
     }
-    if (paid === 'unknown') {
-      // Keep the claim: paying again could pay twice.
-      await noteOnClaim(claimId, { code, at: nowMs, name: player.name, currency: reward.currency, items: reward.items, payUnknown: true });
-      throw new TakaroUserError(`Code ${code} had a problem and the ${currency} may not have arrived. Please tell an admin.`);
-    }
+    // Unclear: keep the claim (paying again could pay twice), still give the items, and flag it for the admin.
+    payUnknown = paid === 'unknown';
   }
 
   let queued = 0;
   let lost = 0;
+  let unclearItems = 0;
   if (reward.items.length > 0) {
-    const failed = await giveItems(gameServerId, pog.playerId, reward.items);
+    const { failed, unclear } = await giveItems(gameServerId, pog.playerId, reward.items);
+    unclearItems = unclear.length;
     if (failed.length > 0) {
       if (await queueItems(gameServerId, moduleId, pog.playerId, failed, `${code}_${nowMs}`)) queued = failed.length;
       else lost = failed.length;
-      await noteOnClaim(claimId, {
-        code,
-        at: nowMs,
-        name: player.name,
-        currency: reward.currency,
-        items: reward.items,
-        itemsFailed: failed.length,
-      });
     }
   }
+  if (payUnknown || queued > 0 || lost > 0 || unclearItems > 0) {
+    await noteOnClaim(claimId, {
+      code,
+      at: nowMs,
+      name: player.name,
+      currency: reward.currency,
+      items: reward.items,
+      ...(payUnknown ? { payUnknown: true } : {}),
+      ...(queued + lost > 0 ? { itemsFailed: queued + lost } : {}),
+      ...(unclearItems > 0 ? { itemsUnclear: unclearItems } : {}),
+    });
+  }
 
-  await pog.pm(`Code ${code} redeemed: ${await describeReward(reward, currency)}.`);
+  if (payUnknown) {
+    await pog.pm(`Code ${code} had a problem and the ${currency} may not have arrived. Please tell an admin.`);
+  } else {
+    await pog.pm(`Code ${code} redeemed: ${await describeReward(reward, currency)}.`);
+  }
   if (queued > 0) {
     await pog.pm(`${queued} item(s) could not be given right now. You get them when you join next time.`);
   }
-  if (lost > 0) {
-    await pog.pm(`${lost} item(s) could not be given. Please tell an admin.`);
+  if (lost + unclearItems > 0) {
+    await pog.pm(`${lost + unclearItems} item(s) may not have been given. Please tell an admin.`);
   }
   console.log(`promo-codes: ${player.name} (${pog.playerId}) redeemed ${code}: ${reward.currency} currency, ${reward.items.length} item(s)`);
 }

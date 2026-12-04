@@ -30,14 +30,14 @@
               "description": "3 to 32 letters, digits, - or _. Case does not matter."
             },
             "currency": {
-              "type": "number",
+              "type": "integer",
               "title": "Currency",
               "minimum": 0,
               "default": 0,
               "description": "Currency the player gets. 0 = none."
             },
             "maxUses": {
-              "type": "number",
+              "type": "integer",
               "title": "Max uses (all players)",
               "minimum": 0,
               "default": 0,
@@ -77,7 +77,7 @@
       },
       "maxCurrencyPerCode": {
         "title": "Max currency per code",
-        "type": "number",
+        "type": "integer",
         "default": 1000000,
         "minimum": 1,
         "description": "Safety cap: no code can pay more than this to one player. Stops a typo from printing money."
