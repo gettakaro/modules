@@ -24,8 +24,15 @@ async function main() {
   try {
     const marriage = await getMarriage(target.playerId);
     if (!marriage) throw new TakaroUserError(`${targetName} is not married.`);
-    if (!(await endMarriage(marriage, target.playerId))) throw new TakaroUserError('The marriage could not be removed. Try again.');
-    await data.player.pm(`Ended the marriage of ${targetName} and ${marriage.partnerName}.`);
+    const ended = await endMarriage(marriage, target.playerId);
+    if (!ended.removed) throw new TakaroUserError('The marriage could not be removed. Try again.');
+    if (!ended.partnerCleared) {
+      await data.player.pm(
+        `Ended the marriage of ${targetName}, but ${marriage.partnerName}'s side could not be removed. Run forcedivorce ${marriage.partnerName} too.`,
+      );
+    } else {
+      await data.player.pm(`Ended the marriage of ${targetName} and ${marriage.partnerName}.`);
+    }
     const note = 'Staff ended your marriage. You are no longer married.';
     if (target.playerId !== data.pog.playerId) await pmPlayer(target.playerId, note);
     if (marriage.partnerId !== data.pog.playerId) await pmPlayer(marriage.partnerId, note);

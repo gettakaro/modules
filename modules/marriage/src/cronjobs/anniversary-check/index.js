@@ -10,6 +10,8 @@ import {
   daysMarried,
   anniversaryFor,
   claimAnniversary,
+  getCouple,
+  freshPog,
 } from './marriage-helpers.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -29,6 +31,12 @@ async function main() {
     const day = daysMarried(side.since);
     const rule = anniversaryFor(day);
     if (!rule) continue;
+    // Read again just before paying: the list above may be minutes old (a divorce since then pays nothing).
+    const now = await getCouple(side.playerId);
+    if (!now || now.partnerId !== side.partnerId || now.since !== side.since) continue;
+    // Both players must still exist on this server, or nobody is paid.
+    const pogs = await Promise.all([freshPog(side.playerId), freshPog(side.partnerId)]).catch(() => null);
+    if (!pogs || !pogs[0]?.id || !pogs[1]?.id) continue;
     // Atomic claim per couple and day: a second run (or a parallel one) the same day pays nothing.
     if (!(await claimAnniversary(side.playerId, side.since, day))) continue;
 

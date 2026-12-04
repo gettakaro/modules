@@ -11,13 +11,10 @@ import {
   pay,
   transfer,
   getMarriage,
-  takeGate,
+  getCouple,
+  takeBusy,
   releaseGate,
 } from './marriage-helpers.js';
-
-// One gift at a time per sender: parallel gifts would each hold a fee and then fight over the balance.
-const GIFT_GATE_KEY = 'marriage_gift_busy';
-const GIFT_GATE_MS = 15000;
 
 async function main() {
   const { pog, player, arguments: args } = data;
@@ -40,14 +37,19 @@ async function main() {
   const amount = raw;
 
   const pct = Math.min(100, Math.max(0, Number(cfg.giftFeePercent) || 0));
-  const fee = pct > 0 ? Math.ceil((amount * pct) / 100) : 0;
+  // Rounded to 1e-6 first so float noise (3000 x 1.1% = 33.00000000000001) does not add a coin.
+  const fee = pct > 0 ? Math.ceil(Math.round(amount * pct * 10000) / 1000000) : 0;
   if (!Number.isSafeInteger(amount + fee)) throw new TakaroUserError(usage);
 
-  const gate = await takeGate(GIFT_GATE_KEY, pog.playerId, GIFT_GATE_MS);
-  if (!gate) throw new TakaroUserError('Your last gift is still being sent. Try again in a moment.');
+  // The sender's busy gate (the one divorce and weddings lock): one gift at a time, and no divorce
+  // can end the marriage while the gift is on its way.
+  const gate = await takeBusy(pog.playerId);
+  if (!gate) throw new TakaroUserError('Your last gift or a divorce is still being handled. Try again in a moment.');
   let partner;
   const feeNote = fee > 0 ? ` plus a fee of ${money(fee, currencyName)}` : '';
   try {
+    const couple = await getCouple(pog.playerId);
+    if (!couple || couple.partnerId !== marriage.partnerId) throw new TakaroUserError(`You are no longer married to ${marriage.partnerName}.`);
     const [me, partnerPog] = await Promise.all([freshPog(pog.playerId), freshPog(marriage.partnerId)]);
     partner = partnerPog;
     if (!partner?.id) throw new TakaroUserError(`${marriage.partnerName} cannot be found on this server.`);

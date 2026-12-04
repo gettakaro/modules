@@ -17,6 +17,7 @@ import {
   incomingProposals,
   deleteProposal,
   pickProposal,
+  clearProposals,
 } from './marriage-helpers.js';
 
 async function main() {
@@ -67,6 +68,8 @@ async function main() {
       );
     }
 
+    // Other open proposals to or from either of them are void now (one partner at a time).
+    await clearProposals([pog.playerId, proposal.proposerId]);
     const feeNote = fee > 0 ? ` You paid the wedding fee of ${money(fee, currencyName)}.` : '';
     await data.player.pm(`You are now married to ${proposerName}! Type ${prefix}partner to see your marriage.`);
     await pmPlayer(proposal.proposerId, `${player.name} said yes! You are now married.${feeNote}`);

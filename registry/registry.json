@@ -482,7 +482,7 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "ef52699d11fa90c153c238ff5926165d9c196f45077f76c3b806321b853efd7c",
+          "sha256": "fca4d0a6b64ef0b29a79e0fc420e20f95cca53ba5100eff7243df716db5913e9",
           "requiredCapabilities": [
             "chat.send",
             "players.teleport"

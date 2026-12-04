@@ -211,12 +211,18 @@ export async function lockPair(aId, bId) {
   const ids = [aId, bId].sort();
   const first = await takeGate(BUSY_KEY, ids[0], BUSY_TTL_MS);
   if (!first) return null;
-  const second = await takeGate(BUSY_KEY, ids[1], BUSY_TTL_MS);
-  if (!second) {
-    await releaseGate(first);
-    return null;
+  let second = null;
+  try {
+    second = await takeGate(BUSY_KEY, ids[1], BUSY_TTL_MS);
+  } finally {
+    if (!second) await releaseGate(first);
   }
-  return [first, second];
+  return second ? [first, second] : null;
+}
+
+/** Marks one player busy (same gate as lockPair), so a divorce cannot run while they send a gift. */
+export async function takeBusy(playerId) {
+  return takeGate(BUSY_KEY, playerId, BUSY_TTL_MS);
 }
 
 export async function unlockPair(gates) {
@@ -286,26 +292,45 @@ async function deleteRow(row) {
   }
 }
 
+/**
+ * The player's marriage only when the partner's row points back with the same wedding date, else null.
+ * A one-sided row (a half-finished wedding or divorce) gives no teleport, gift or anniversary.
+ */
+export async function getCouple(playerId) {
+  const mine = await getMarriage(playerId);
+  if (!mine) return null;
+  const theirs = await getMarriage(mine.partnerId);
+  if (!theirs || theirs.partnerId !== playerId || theirs.since !== mine.since) return null;
+  return mine;
+}
+
 /** Writes both sides. All or nothing: a failure removes the side already written and throws. */
 export async function createMarriage(a, b, since) {
   const first = await createSide(a.playerId, b.playerId, b.name, since);
   try {
     await createSide(b.playerId, a.playerId, a.name, since);
   } catch (err) {
-    await deleteRow(first);
+    if (!(await deleteRow(first)) && !(await deleteRow(first))) {
+      console.error(`marriage: one-sided marriage row ${first.id} left for ${a.playerId}, remove it by hand (forcedivorce)`);
+    }
     throw err;
   }
 }
 
 /**
- * Removes the player's marriage row and the partner's row when it points back. Returns true when the
- * player's own row was removed.
+ * Removes the player's marriage row and the partner's row when it points back. Never throws.
+ * Returns { removed: own row gone, partnerCleared: partner has no row pointing back any more }.
  */
 export async function endMarriage(marriage, playerId) {
-  if (!(await deleteRow(marriage.row))) return false;
-  const other = await getMarriage(marriage.partnerId);
-  if (other && other.partnerId === playerId) await deleteRow(other.row);
-  return true;
+  if (!(await deleteRow(marriage.row))) return { removed: false, partnerCleared: false };
+  try {
+    const other = await getMarriage(marriage.partnerId);
+    if (!other || other.partnerId !== playerId) return { removed: true, partnerCleared: true };
+    return { removed: true, partnerCleared: await deleteRow(other.row) };
+  } catch (err) {
+    console.log(`marriage: could not clear the partner side of ${playerId}: ${err?.message ?? err}`);
+    return { removed: true, partnerCleared: false };
+  }
 }
 
 /** Every marriage row on this server (each couple appears twice). */
@@ -409,6 +434,18 @@ export async function createProposal(proposal) {
 /** Removes a proposal. Returns false when it was already gone (expired or handled by a parallel command). */
 export async function deleteProposal(proposal) {
   return deleteRow(proposal.row);
+}
+
+/** Removes every open proposal to or from these players (after a wedding). Never throws. */
+export async function clearProposals(playerIds) {
+  for (const id of playerIds) {
+    try {
+      const [incoming, outgoing] = await Promise.all([incomingProposals(id), outgoingProposal(id)]);
+      for (const p of [...incoming, ...(outgoing ? [outgoing] : [])]) await deleteRow(p.row);
+    } catch (err) {
+      console.log(`marriage: could not clear proposals of ${id}: ${err?.message ?? err}`);
+    }
+  }
 }
 
 /** Picks a proposal by proposer name: exact first, then a unique prefix. No name works only for one. */

@@ -1,6 +1,6 @@
 import { expect } from '../../../../test/support/expect.ts';
 import { describe } from 'node:test';
-import { createModuleTest, single, type ModuleTest } from '@takaro/module-test';
+import { createModuleTest, single, paginated, ok, type ModuleTest } from '@takaro/module-test';
 
 const MODULE = new URL('../../', import.meta.url);
 const NOW = new Date('2026-12-04T12:00:00.000Z');
@@ -308,9 +308,9 @@ const tests = [
       const c = await this.runCommand('acceptmarry', { player: 'car' });
       expect(c.success, JSON.stringify(c.logs)).to.be.true;
       expect(marriageOf(this, this.pog.playerId).partnerName).to.equal('Carol');
-      // Bob's proposal is still there, but accepting it now fails: one partner at a time.
+      // The wedding voided Bob's proposal: one partner at a time.
       const b = await this.runCommand('acceptmarry', { player: 'Bob' });
-      expect(this.userError(b)).to.equal('You are already married to Carol.');
+      expect(this.userError(b)).to.equal('Nobody has proposed to you.');
       expect(rows(this, 'marriage_partner')).to.have.length(2);
     },
   }),
@@ -723,6 +723,216 @@ const tests = [
       expect(r.success, JSON.stringify(r.logs)).to.be.true;
       expect(balance(this, this.pog.playerId)).to.equal(0);
       expect(broadcasts(this)).to.deep.equal(['Alice and Bob celebrate 30 days of marriage!']);
+    },
+  }),
+
+  // ---- code review fixes --------------------------------------------------------------------
+  createModuleTest({
+    name: 'gift fee has no float rounding error (1.1% of 3000 = 33, not 34)',
+    module: MODULE,
+    now: NOW,
+    settings: ECON,
+    permissions: USE,
+    currency: 5000,
+    userConfig: { giftFeePercent: 1.1, giftMax: 0 },
+    otherPlayers: [BOB],
+    setup: function () {
+      seedMarriage(this, me(this), other(this, 0));
+    },
+    test: async function () {
+      const r = await this.runCommand('partnergift', { amount: 3000 });
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(balance(this, this.pog.playerId)).to.equal(5000 - 3000 - 33);
+      expect(balance(this, this.otherPlayers[0]!.pog.playerId)).to.equal(3500);
+    },
+  }),
+
+  createModuleTest({
+    name: 'gift is refused while a divorce holds the marriage, and to a one-sided (ex) partner',
+    module: MODULE,
+    now: NOW,
+    settings: ECON,
+    permissions: USE,
+    currency: 500,
+    otherPlayers: [BOB],
+    setup: function () {
+      seedMarriage(this, me(this), other(this, 0));
+    },
+    test: async function () {
+      const bob = this.otherPlayers[0]!;
+      // A divorce is running: it holds both busy gates.
+      this.variables.insert({ key: 'marriage_busy', value: '1', playerId: this.pog.playerId, gameServerId: this.gameServerId, moduleId: this.moduleId, expiresAt: iso(60000) });
+      expect(this.userError(await this.runCommand('partnergift', { amount: 100 }))).to.equal(
+        'Your last gift or a divorce is still being handled. Try again in a moment.',
+      );
+      for (const r of rows(this, 'marriage_busy')) this.variables.delete((r as any).id, NOW);
+      // The divorce ended Bob's side: Alice's leftover row no longer counts as a marriage.
+      const bobRow = rows(this, 'marriage_partner').find((r) => r.playerId === bob.pog.playerId) as any;
+      this.variables.delete(bobRow.id, NOW);
+      expect(this.userError(await this.runCommand('partnergift', { amount: 100 }))).to.equal('You are no longer married to Bob.');
+      expect(balance(this, this.pog.playerId)).to.equal(500);
+      expect(balance(this, bob.pog.playerId)).to.equal(500);
+      expect(rows(this, 'marriage_busy')).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a one-sided marriage gives no partnertp and is divorced for free',
+    module: MODULE,
+    now: NOW,
+    settings: ECON,
+    permissions: TP,
+    currency: 100,
+    otherPlayers: [BOB],
+    setup: function () {
+      seedSide(this, this.pog.playerId, this.otherPlayers[0]!.pog.playerId, 'Bob', iso(-DAY));
+    },
+    test: async function () {
+      expect(this.userError(await this.runCommand('partnertp'))).to.equal('You are not married. Propose with /marry <player>.');
+      const r = await this.runCommand('divorce');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(balance(this, this.pog.playerId)).to.equal(100);
+      expect(rows(this, 'marriage_partner')).to.have.length(0);
+      expect(this.client.stubs.gameserver.gameServerControllerTeleportPlayer).to.not.have.been.called;
+    },
+  }),
+
+  createModuleTest({
+    name: 'divorce keeps the fee only when it went through; a failed partner cleanup is reported, not crashed',
+    module: MODULE,
+    now: NOW,
+    settings: ECON,
+    permissions: [],
+    currency: 150,
+    otherPlayers: [BOB],
+    setup: function () {
+      seedMarriage(this, me(this), other(this, 0));
+      const store = this.variables;
+      const bobId = this.otherPlayers[0]!.pog.playerId;
+      this.client.stubs.variable.variableControllerDelete!.callsFake(async (id: string) => {
+        const row = (store.all as any[]).find((x) => x.id === id);
+        if (row?.key === 'marriage_partner' && row.playerId === bobId) throw new Error('database down');
+        store.delete(id, NOW);
+        return ok({}) as any;
+      });
+    },
+    test: async function () {
+      const r = await this.runCommand('divorce');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(balance(this, this.pog.playerId)).to.equal(50);
+      expect(marriageOf(this, this.pog.playerId)).to.equal(null);
+      expect(rows(this, 'marriage_busy')).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'forcedivorce tells staff when the partner side could not be removed',
+    module: MODULE,
+    now: NOW,
+    settings: ECON,
+    permissions: MANAGE,
+    otherPlayers: [BOB, CAROL],
+    setup: function () {
+      seedMarriage(this, other(this, 0), other(this, 1));
+      const store = this.variables;
+      const carolId = this.otherPlayers[1]!.pog.playerId;
+      this.client.stubs.variable.variableControllerDelete!.callsFake(async (id: string) => {
+        const row = (store.all as any[]).find((x) => x.id === id);
+        if (row?.key === 'marriage_partner' && row.playerId === carolId) throw new Error('database down');
+        store.delete(id, NOW);
+        return ok({}) as any;
+      });
+    },
+    test: async function () {
+      const r = await this.runCommand('forcedivorce', { target: this.otherPlayers[0]!.pog });
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.pms()).to.deep.equal(["Ended the marriage of Bob, but Carol's side could not be removed. Run forcedivorce Carol too."]);
+    },
+  }),
+
+  createModuleTest({
+    name: 'anniversary pays nobody when the couple divorced after the list was read',
+    module: MODULE,
+    now: NOW,
+    settings: ECON,
+    player: ME,
+    currency: 0,
+    otherPlayers: [BOB],
+    setup: function () {
+      seedMarriage(this, me(this), other(this, 0), iso(-7 * DAY - 3600000));
+      // The first (list) search sees the marriage; by the re-check Bob's side is gone.
+      const store = this.variables;
+      const bobId = this.otherPlayers[0]!.pog.playerId;
+      let listed = false;
+      this.client.stubs.variable.variableControllerSearch!.callsFake(async (query: any) => {
+        if (listed && query?.filters?.playerId?.[0] === bobId) {
+          const bobRow = (store.all as any[]).find((x) => x.key === 'marriage_partner' && x.playerId === bobId);
+          if (bobRow) store.delete(bobRow.id, NOW);
+        }
+        if (query?.filters?.key?.[0] === 'marriage_partner' && !query?.filters?.playerId) listed = true;
+        const { results, ...meta } = store.search(query ?? {}, NOW);
+        return paginated(results, meta);
+      });
+    },
+    test: async function () {
+      const r = await this.runCronJob('anniversary-check');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(balance(this, this.pog.playerId)).to.equal(0);
+      expect(balance(this, this.otherPlayers[0]!.pog.playerId)).to.equal(500);
+      expect(broadcasts(this)).to.deep.equal([]);
+    },
+  }),
+
+  createModuleTest({
+    name: 'anniversary pays nobody when a partner has no player on this server',
+    module: MODULE,
+    now: NOW,
+    settings: ECON,
+    player: ME,
+    currency: 0,
+    setup: function () {
+      seedMarriage(this, me(this), { id: 'zz-gone-player', name: 'Ghost' }, iso(-7 * DAY - 3600000));
+    },
+    test: async function () {
+      const r = await this.runCronJob('anniversary-check');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(balance(this, this.pog.playerId)).to.equal(0);
+      expect(this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency).to.not.have.been.called;
+    },
+  }),
+
+  createModuleTest({
+    name: 'a wedding voids the other open proposals of both partners',
+    module: MODULE,
+    now: NOW,
+    settings: ECON,
+    permissions: USE,
+    otherPlayers: [BOB, CAROL],
+    setup: function () {
+      seedProposal(this, 0);
+      seedProposal(this, 1);
+    },
+    test: async function () {
+      const r = await this.runCommand('acceptmarry', { player: 'Bob' });
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(proposals(this)).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'denymarry of a proposal that is already gone says so',
+    module: MODULE,
+    now: NOW,
+    settings: ECON,
+    permissions: [],
+    otherPlayers: [BOB],
+    setup: function () {
+      seedProposal(this, 0);
+      this.client.stubs.variable.variableControllerDelete!.rejects(new Error('not found'));
+    },
+    test: async function () {
+      expect(this.userError(await this.runCommand('denymarry'))).to.equal('The proposal from Bob is no longer open.');
+      expect(this.client.pmsTo('g-bob')).to.deep.equal([]);
     },
   }),
 ];

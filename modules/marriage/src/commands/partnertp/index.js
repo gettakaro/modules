@@ -10,7 +10,7 @@ import {
   pmTo,
   charge,
   pay,
-  getMarriage,
+  getCouple,
   takeTeleportCooldown,
   teleportCooldownLeft,
   releaseGate,
@@ -25,7 +25,7 @@ async function main() {
   requirePermission(TELEPORT_PERMISSION, 'You do not have permission to teleport to your partner.');
   const { prefix, currencyName, economy } = await loadContext();
 
-  const marriage = await getMarriage(pog.playerId);
+  const marriage = await getCouple(pog.playerId);
   if (!marriage) throw new TakaroUserError(`You are not married. Propose with ${prefix}marry <player>.`);
 
   const partner = await freshPog(marriage.partnerId);
