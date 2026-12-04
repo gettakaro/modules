@@ -1,6 +1,6 @@
 import { expect } from '../../../../test/support/expect.ts';
 import { describe } from 'node:test';
-import { createModuleTest, type ModuleTest } from '@takaro/module-test';
+import { createModuleTest, paginated, type ModuleTest } from '@takaro/module-test';
 
 const MODULE = new URL('../../', import.meta.url);
 const group = 'chat-critters suite (module-VM)';
@@ -41,8 +41,19 @@ function setCount(t: ModuleTest, playerId: string, critterKey: string, n: number
 function broadcasts(t: ModuleTest) {
   return t.messages.filter((m) => m.recipientGameId === undefined).map((m) => m.message);
 }
+// The spawn check reads chat-message events newer than the activity window.
+function chatEvents(t: ModuleTest, events: { minutesAgo: number; playerId?: string }[]) {
+  t.client.stubs.event.eventControllerSearch?.callsFake(async (query: any) => {
+    const since = new Date(query?.greaterThan?.createdAt ?? 0).getTime();
+    return paginated(
+      events
+        .map((e, i) => ({ id: `e${i}`, eventName: 'chat-message', playerId: e.playerId, createdAt: new Date(NOW.getTime() - e.minutesAgo * MIN).toISOString() }))
+        .filter((e) => new Date(e.createdAt).getTime() > since),
+    );
+  });
+}
 function chattedAgo(t: ModuleTest, minutes: number) {
-  insert(t, 'critterlastchat', new Date(NOW.getTime() - minutes * MIN).toISOString());
+  chatEvents(t, [{ minutesAgo: minutes, playerId: 'some-player' }]);
 }
 function spawnOut(t: ModuleTest, name = 'Puddle Pup', rarity = 'Common', minutesLeft = 3) {
   const key = name.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -56,6 +67,7 @@ function spawnOut(t: ModuleTest, name = 'Puddle Pup', rarity = 'Common', minutes
   });
 }
 const line = (s: string) => ({ chatMessage: s });
+const httpError = (status?: number) => Object.assign(new Error(status ? `HTTP ${status}` : 'timeout of 10000ms exceeded'), status ? { response: { status } } : {});
 
 const tests = [
   // ---------------- spawning ----------------
@@ -64,6 +76,9 @@ const tests = [
     module: MODULE,
     now: NOW,
     random: 0,
+    setup: function () {
+      chatEvents(this, [{ minutesAgo: 20, playerId: 'some-player' }]);
+    },
     test: async function () {
       const r = await this.runCronJob('spawnTick');
       expect(r.success, JSON.stringify(r.logs)).to.be.true;
@@ -73,16 +88,19 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'Chat hook records activity, then the cron spawns and announces a critter',
+    name: 'Recent player chat: the cron spawns and announces a critter',
     module: MODULE,
     now: NOW,
     random: 0,
+    setup: function () {
+      chattedAgo(this, 2);
+    },
     test: async function () {
-      const h = await this.runHook('on-chat', { eventData: { msg: 'hello' } });
-      expect(h.success, JSON.stringify(h.logs)).to.be.true;
-      expect(read(this, 'critterlastchat')).to.equal(NOW.toISOString());
       const r = await this.runCronJob('spawnTick');
       expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      const search = this.client.stubs.event.eventControllerSearch?.firstCall.args[0] as Record<string, any>;
+      expect(search.filters).to.deep.equal({ eventName: ['chat-message'], gameserverId: [this.gameServerId] });
+      expect(search.greaterThan.createdAt).to.equal(new Date(NOW.getTime() - 15 * MIN).toISOString());
       expect(broadcasts(this)).to.deep.equal(['A wild Puddle Pup (Common) appeared! Type /catch Puddle Pup to catch it.']);
       const spawn = read(this, 'critterspawn');
       expect(spawn).to.include({ key: 'puddlepup', name: 'Puddle Pup', rarity: 'Common' });
@@ -92,13 +110,88 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'Chat hook ignores server messages without a player',
+    name: 'Server messages without a player do not count as chat',
     module: MODULE,
     now: NOW,
+    random: 0,
+    setup: function () {
+      chatEvents(this, [{ minutesAgo: 1 }]);
+    },
     test: async function () {
-      const h = await this.runHook('on-chat', { eventData: { msg: 'server says hi' }, withPlayer: false });
-      expect(h.success, JSON.stringify(h.logs)).to.be.true;
-      expect(read(this, 'critterlastchat')).to.be.undefined;
+      const r = await this.runCronJob('spawnTick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(read(this, 'critterspawn')).to.be.undefined;
+    },
+  }),
+
+  createModuleTest({
+    name: 'Event log unreadable: assume chat is active and still spawn',
+    module: MODULE,
+    now: NOW,
+    random: 0,
+    setup: function () {
+      this.client.stubs.event.eventControllerSearch?.rejects(new Error('403 forbidden'));
+    },
+    test: async function () {
+      const r = await this.runCronJob('spawnTick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(read(this, 'critterspawn')?.name).to.equal('Puddle Pup');
+    },
+  }),
+
+  createModuleTest({
+    name: 'Two overlapping spawn checks in the same tick spawn only one critter',
+    module: MODULE,
+    now: NOW,
+    random: 0,
+    userConfig: { requireRecentChat: false },
+    test: async function () {
+      const results = await Promise.all([this.runCronJob('spawnTick'), this.runCronJob('spawnTick')]);
+      expect(results.every((r) => r.success), JSON.stringify(results.map((r) => r.logs))).to.be.true;
+      expect(rows(this, 'critterspawn')).to.have.length(1);
+      expect(broadcasts(this)).to.have.length(1);
+    },
+  }),
+
+  createModuleTest({
+    name: 'Expired critter that was just caught: no ran-away message, no double ending',
+    module: MODULE,
+    now: NOW,
+    random: 0.99,
+    userConfig: { requireRecentChat: false, spawnChancePercent: 0 },
+    setup: function () {
+      spawnOut(this, 'Moon Moth', 'Rare', -1);
+      // A catch that started before expiry already took the claim gate.
+      insert(this, 'critterclaim:spawn-1', 1);
+    },
+    test: async function () {
+      const r = await this.runCronJob('spawnTick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(broadcasts(this)).to.deep.equal([]);
+      expect(read(this, 'critterspawn')).to.be.undefined;
+    },
+  }),
+
+  createModuleTest({
+    name: 'A critter that ran away cannot be caught by a late catch',
+    module: MODULE,
+    now: NOW,
+    random: 0.99,
+    permissions: [PLAY],
+    userConfig: { requireRecentChat: false, spawnChancePercent: 0 },
+    setup: function () {
+      spawnOut(this, 'Puddle Pup', 'Common', -1);
+    },
+    test: async function () {
+      const r = await this.runCronJob('spawnTick');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(broadcasts(this)).to.deep.equal(['The wild Puddle Pup got bored and ran away.']);
+      // The claim gate is now taken: a catch that read the spawn before it ended still loses.
+      expect(read(this, 'critterclaim:spawn-1')).to.equal(1);
+      spawnOut(this, 'Puddle Pup', 'Common', 3);
+      const late = await this.runCommand('catch', { name: 'puddle' }, line('/catch puddle pup'));
+      expect(this.userError(late)).to.equal('Too slow! The Puddle Pup is already gone.');
+      expect(countOf(this, this.player.id, 'puddlepup')).to.be.undefined;
     },
   }),
 
@@ -162,6 +255,8 @@ const tests = [
         'A wild Puddle Pup (Common) appeared! Type /catch Puddle Pup to catch it.',
       ]);
       // Now a live one is out: the next tick does nothing.
+      // (Clear the tick gate so the second run is a fresh tick.)
+      for (const r of this.variables.all.filter((v) => v.key.startsWith('crittertick:'))) this.variables.delete(r.id, NOW);
       const again = await this.runCronJob('spawnTick');
       expect(again.success).to.be.true;
       expect(broadcasts(this)).to.have.length(2);
@@ -291,7 +386,7 @@ const tests = [
       expect(results.filter((r) => r.success)).to.have.length(1);
       const loser = results.find((r) => !r.success)!;
       expect(this.userError(loser)).to.be.oneOf([
-        'Too slow! Someone else caught the Puddle Pup.',
+        'Too slow! The Puddle Pup is already gone.',
         'There is no wild critter around right now.',
       ]);
       const total = (countOf(this, alice.player.id, 'puddlepup') ?? 0) + (countOf(this, bob.player.id, 'puddlepup') ?? 0);
@@ -421,6 +516,26 @@ const tests = [
   }),
 
   createModuleTest({
+    name: 'Fractional sell values round down, never up',
+    module: MODULE,
+    now: NOW,
+    settings: ECONOMY_ON,
+    permissions: [PLAY],
+    currency: 0,
+    // Negative or non-number sell values are rejected by the config schema before they reach the code.
+    userConfig: { rarities: [{ name: 'Odd', weight: 1, sellValue: 9.9 }], critters: [{ name: 'Odd Otter', rarity: 'Odd' }] },
+    setup: function () {
+      setCount(this, this.player.id, 'oddotter', 1);
+    },
+    test: async function () {
+      const odd = await this.runCommand('sellcritter', { name: 'odd' }, line('/sellcritter odd otter'));
+      expect(odd.success, JSON.stringify(odd.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.player.id)).to.equal(9);
+      expect(countOf(this, this.player.id, 'oddotter')).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
     name: 'VIP sell bonus from the permission count, capped at +100%',
     module: MODULE,
     now: NOW,
@@ -439,7 +554,7 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'Payment failure gives the critter back',
+    name: 'Payment clearly refused (4xx) gives the critter back',
     module: MODULE,
     now: NOW,
     settings: ECONOMY_ON,
@@ -447,13 +562,101 @@ const tests = [
     currency: 0,
     setup: function () {
       setCount(this, this.player.id, 'moonmoth', 1);
-      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.rejects(new Error('boom'));
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.rejects(httpError(400));
     },
     test: async function () {
       const r = await this.runCommand('sellcritter', { name: 'moon' }, line('/sellcritter moon moth'));
       expect(this.userError(r)).to.equal('Selling failed, you keep your critter. Please try again later.');
       expect(countOf(this, this.player.id, 'moonmoth')).to.equal(1);
       expect(this.currency.balanceOf(this.player.id)).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'Payment with an unclear result (timeout): critter is not given back, no double value',
+    module: MODULE,
+    now: NOW,
+    settings: ECONOMY_ON,
+    permissions: [PLAY],
+    currency: 0,
+    setup: function () {
+      setCount(this, this.player.id, 'moonmoth', 1);
+      // The server may have added the coins before the client gave up.
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.rejects(httpError());
+    },
+    test: async function () {
+      const r = await this.runCommand('sellcritter', { name: 'moon' }, line('/sellcritter moon moth'));
+      expect(this.userError(r)).to.equal('Selling may not have gone through. If you did not get 75 test coin, ask an admin.');
+      expect(countOf(this, this.player.id, 'moonmoth')).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'Catch store times out: the claim gate stays shut, nobody else can win it',
+    module: MODULE,
+    now: NOW,
+    permissions: [PLAY],
+    setup: function () {
+      spawnOut(this);
+      this.client.stubs.variable.variableControllerIncrement!.callsFake(async (input: any) => {
+        if (String(input?.key).startsWith('crittercount:')) throw httpError();
+        return { data: { data: this.variables.increment(input, NOW) } } as any;
+      });
+    },
+    test: async function () {
+      const r = await this.runCommand('catch', { name: 'puddle' }, line('/catch puddle pup'));
+      expect(this.userError(r)).to.equal('Something went wrong while catching the Puddle Pup. If it is not in your /critters, ask an admin.');
+      expect(read(this, 'critterclaim:spawn-1')).to.equal(1);
+    },
+  }),
+
+  createModuleTest({
+    name: 'A spawn in progress (cron or admin) blocks a second one at the same moment',
+    module: MODULE,
+    now: NOW,
+    random: 0,
+    permissions: [ADMIN],
+    userConfig: { requireRecentChat: false },
+    setup: function () {
+      // The other spawn took the shared lock but has not written its spawn row yet.
+      insert(this, 'critterspawnlock', 1, { expiresAt: new Date(NOW.getTime() + 20_000).toISOString() });
+    },
+    test: async function () {
+      const admin = await this.runCommand('critterspawn', { name: 'moon' }, line('/critterspawn moon moth'));
+      expect(this.userError(admin)).to.equal('A critter is being spawned right now. Try again in a moment.');
+      const cron = await this.runCronJob('spawnTick');
+      expect(cron.success, JSON.stringify(cron.logs)).to.be.true;
+      expect(read(this, 'critterspawn')).to.be.undefined;
+      expect(broadcasts(this)).to.deep.equal([]);
+    },
+  }),
+
+  createModuleTest({
+    name: 'Emoji and line breaks in config names never reach chat',
+    module: MODULE,
+    now: NOW,
+    permissions: [ADMIN],
+    userConfig: {
+      rarities: [{ name: 'Shiny \u2728', weight: 1, sellValue: 5 }],
+      critters: [{ name: 'Frost \u{1F98C}\nDeer', rarity: 'Shiny \u2728' }],
+    },
+    test: async function () {
+      const r = await this.runCommand('critterspawn', { name: 'frost' }, line('/critterspawn frost deer'));
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(broadcasts(this)).to.deep.equal(['A wild Frost Deer (Shiny) appeared! Type /catch Frost Deer to catch it.']);
+    },
+  }),
+
+  createModuleTest({
+    name: 'A critter named Random can be spawned by name',
+    module: MODULE,
+    now: NOW,
+    permissions: [ADMIN],
+    userConfig: { critters: [{ name: 'Random', rarity: 'Rare' }, { name: 'Moon Moth', rarity: 'Rare' }] },
+    test: async function () {
+      const r = await this.runCommand('critterspawn', { name: 'random' }, line('/critterspawn random'));
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(read(this, 'critterspawn')).to.include({ name: 'Random' });
     },
   }),
 

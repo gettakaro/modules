@@ -11,6 +11,7 @@ import {
   getVar,
   getSpawn,
   spawnExpired,
+  clearlyRejected,
   increment,
   deleteRow,
   broadcast,
@@ -53,20 +54,29 @@ async function main() {
     throw new TakaroUserError(`That is not its name.${wait}`);
   }
 
+  // Re-check right before the gate: the reads above take time.
+  if (spawnExpired(spawn, Date.now())) throw new TakaroUserError(`Too late, the wild ${spawn.name} ran away.`);
+
   // Claim gate: the increment is atomic, so exactly one catcher sees 1.
   const gate = await increment(`${KEYS.claimPrefix}${spawn.id}`, 1, {
     expiresAt: new Date(nowMs + DAY_MS).toISOString(),
   });
-  if (gate.value !== 1) throw new TakaroUserError(`Too slow! Someone else caught the ${spawn.name}.`);
+  // Lost to another catcher, or the spawn check closed it because it ran away.
+  if (gate.value !== 1) throw new TakaroUserError(`Too slow! The ${spawn.name} is already gone.`);
 
   let owned;
   try {
     owned = await increment(`${KEYS.countPrefix}${spawn.key}`, 1, { playerId: player.id });
   } catch (err) {
-    // Could not store it: open the gate again so the critter can still be caught.
     console.error(`chat-critters: storing catch failed: ${err?.message ?? err}`);
-    await deleteRow(gate.row);
-    throw new TakaroUserError('Something went wrong, the critter is still out there. Try again!');
+    // Only reopen the gate when the store clearly did not happen (4xx). After a timeout it may have
+    // been stored, and reopening would let a second player win the same critter.
+    const { spawn: stillOut } = await getSpawn();
+    if (clearlyRejected(err) && stillOut && stillOut.id === spawn.id) {
+      await deleteRow(gate.row);
+      throw new TakaroUserError('Something went wrong, the critter is still out there. Try again!');
+    }
+    throw new TakaroUserError(`Something went wrong while catching the ${spawn.name}. If it is not in your ${prefix}critters, ask an admin.`);
   }
 
   // Remove the spawn only if it is still this one (a new spawn may already have replaced it).

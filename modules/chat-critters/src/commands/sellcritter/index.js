@@ -13,12 +13,21 @@ import {
   describeCritter,
   sellValueOf,
   sellBonusPercent,
+  clearlyRejected,
   pmLines,
 } from './critter-helpers.js';
 
 const MAX_PAYOUT = 1000000000;
 
 const aOrAn = (name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
+
+async function giveBack(countKey, playerId) {
+  try {
+    await increment(countKey, 1, { playerId });
+  } catch (err) {
+    console.error(`chat-critters: could not give back ${countKey} to ${playerId}: ${err?.message ?? err}`);
+  }
+}
 
 async function main() {
   const { player, pog, gameServerId, arguments: args } = data;
@@ -49,7 +58,7 @@ async function main() {
   // Take the critter first, atomically. Two sells at once can never both take the last one.
   const taken = await increment(countKey, -1, { playerId: player.id });
   if (!(taken.value >= 0)) {
-    await increment(countKey, 1, { playerId: player.id });
+    await giveBack(countKey, player.id);
     throw new TakaroUserError(`You do not have ${aOrAn(critter.name)}. See your critters with ${prefix}critters.`);
   }
 
@@ -57,9 +66,15 @@ async function main() {
   try {
     await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, player.id, { currency: payout });
   } catch (err) {
-    console.error(`chat-critters: paying ${payout} to ${player.id} failed, returning the critter: ${err?.message ?? err}`);
-    await increment(countKey, 1, { playerId: player.id });
-    throw new TakaroUserError('Selling failed, you keep your critter. Please try again later.');
+    // Only give the critter back when the payment was clearly refused (4xx). After a timeout or 5xx the
+    // coins may have been added anyway, and a refund would let the player keep both.
+    if (clearlyRejected(err)) {
+      console.error(`chat-critters: paying ${payout} to ${player.id} refused, returning the critter: ${err?.message ?? err}`);
+      await giveBack(countKey, player.id);
+      throw new TakaroUserError('Selling failed, you keep your critter. Please try again later.');
+    }
+    console.error(`chat-critters: paying ${payout} to ${player.id} for ${critter.name} had an unclear result, critter not returned: ${err?.message ?? err}`);
+    throw new TakaroUserError(`Selling may not have gone through. If you did not get ${payout} ${currency}, ask an admin.`);
   }
 
   const bonusText = bonus > 0 ? ` (incl. ${bonus}% bonus)` : '';

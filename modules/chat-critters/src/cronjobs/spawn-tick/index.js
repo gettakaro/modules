@@ -1,8 +1,33 @@
-import { KEYS, ctx, fill, getVar, getSpawn, spawnExpired, deleteRow, onlineCount, pickCritter, startSpawn, broadcast } from './critter-helpers.js';
+import {
+  KEYS,
+  ctx,
+  fill,
+  getSpawn,
+  spawnExpired,
+  deleteRow,
+  closeSpawn,
+  increment,
+  chattedSince,
+  onlineCount,
+  pickCritter,
+  startSpawn,
+  broadcast,
+} from './critter-helpers.js';
+
+const TICK_MS = 5 * 60000;
 
 async function main() {
   const { config } = ctx();
   const nowMs = Date.now();
+
+  // One run per 5-minute tick: a retried or overlapping run cannot spawn a second critter.
+  // The 30s shift keeps a run that fires slightly early in its own tick; a late one (up to 4.5 min) stays too.
+  const tick = Math.floor((nowMs + 30000) / TICK_MS);
+  const gate = await increment(`${KEYS.tickPrefix}${tick}`, 1, { expiresAt: new Date(nowMs + 2 * TICK_MS).toISOString() });
+  if (gate.value !== 1) {
+    console.log(`chat-critters: tick ${tick} already ran, skipping`);
+    return;
+  }
 
   // An uncaught critter whose time is up runs away.
   const { row, spawn } = await getSpawn();
@@ -11,9 +36,12 @@ async function main() {
       console.log(`chat-critters: ${spawn.name} is still out, no new spawn`);
       return;
     }
+    const fled = await closeSpawn(spawn, nowMs);
     await deleteRow(row);
-    await broadcast(fill(config.fledMessage, { critter: spawn.name, rarity: spawn.rarity }));
-    console.log(`chat-critters: ${spawn.name} ran away uncaught`);
+    if (fled) {
+      await broadcast(fill(config.fledMessage, { critter: spawn.name, rarity: spawn.rarity }));
+      console.log(`chat-critters: ${spawn.name} ran away uncaught`);
+    }
   }
 
   const minOnline = Math.max(1, Math.floor(Number(config.minOnlinePlayers) || 1));
@@ -25,9 +53,7 @@ async function main() {
 
   if (config.requireRecentChat !== false) {
     const minutes = Math.max(1, Number(config.chatActivityMinutes) || 15);
-    const { value } = await getVar(KEYS.lastChat);
-    const last = value ? new Date(value).getTime() : NaN;
-    if (!Number.isFinite(last) || nowMs - last > minutes * 60000) {
+    if (!(await chattedSince(nowMs - minutes * 60000))) {
       console.log(`chat-critters: no chat in the last ${minutes} min, no spawn`);
       return;
     }
@@ -44,7 +70,7 @@ async function main() {
     console.error('chat-critters: no critters configured with a known rarity, nothing to spawn');
     return;
   }
-  await startSpawn(critter, nowMs);
+  if (!(await startSpawn(critter, nowMs))) return;
   console.log(`chat-critters: spawned ${critter.name} (${critter.rarity})`);
 }
 

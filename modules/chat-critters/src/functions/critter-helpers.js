@@ -2,7 +2,8 @@ import { data, takaro, checkPermission } from '@takaro/helpers';
 
 export const KEYS = {
   spawn: 'critterspawn',
-  lastChat: 'critterlastchat',
+  tickPrefix: 'crittertick:',
+  spawnLock: 'critterspawnlock',
   dex: 'critterdex',
   claimPrefix: 'critterclaim:',
   countPrefix: 'crittercount:',
@@ -19,6 +20,7 @@ const MAX_SELL_VALUE = 1000000000;
 const MAX_SELL_BONUS_PERCENT = 100;
 const PAGE_SIZE = 100;
 const DAY_MS = 24 * 3600 * 1000;
+const SPAWN_LOCK_MS = 30000;
 
 // ─── Context ────────────────────────────────────────────────────────────────
 
@@ -77,6 +79,24 @@ export function fill(template, values) {
   return String(template || '')
     .replace(/\{(\w+)\}/g, (match, key) => (values[key] !== undefined ? String(values[key]) : match))
     .replace(/[\r\n]+/g, ' ');
+}
+
+/** Config text that is shown in game chat: no control characters, line breaks or emoji (7D2D cannot show them). */
+export function chatSafe(text) {
+  return String(text ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/[\p{Extended_Pictographic}\u{10000}-\u{10FFFF}\uFE0E\uFE0F\u200D]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * True when an API error means the request was clearly refused (4xx), so nothing was written.
+ * Timeouts, network errors and 5xx may still have been applied by the server.
+ */
+export function clearlyRejected(err) {
+  const status = Number(err?.response?.status ?? err?.status);
+  return Number.isFinite(status) && status >= 400 && status < 500;
 }
 
 // ─── Variables ──────────────────────────────────────────────────────────────
@@ -162,7 +182,7 @@ export function rarityMap(config) {
     const weight = Number(r.weight);
     const sell = Math.floor(Number(r.sellValue));
     map.set(norm(r.name), {
-      name: String(r.name),
+      name: chatSafe(r.name) || String(r.name),
       weight: Number.isFinite(weight) && weight > 0 ? weight : 0,
       sellValue: Number.isFinite(sell) && sell > 0 ? Math.min(sell, MAX_SELL_VALUE) : 0,
     });
@@ -201,7 +221,7 @@ function cleanCritters(list, rarities, source) {
     const key = norm(c?.name);
     const rarity = rarities.get(norm(c?.rarity));
     if (!key || !rarity) continue;
-    out.push({ key, name: String(c.name).trim(), rarity: rarity.name, source });
+    out.push({ key, name: chatSafe(c.name) || key, rarity: rarity.name, source });
   }
   return out;
 }
@@ -300,9 +320,17 @@ export function spawnExpired(spawn, nowMs = Date.now()) {
   return new Date(spawn.expiresAt).getTime() <= nowMs;
 }
 
-/** Writes a new spawn, records it in the dex and announces it. */
+/**
+ * Writes a new spawn, records it in the dex and announces it. Returns null when another spawn (cron or admin)
+ * is being started at the same moment: a shared atomic lock lets only one through.
+ */
 export async function startSpawn(critter, nowMs = Date.now()) {
   const { config } = ctx();
+  const lock = await increment(KEYS.spawnLock, 1, { expiresAt: new Date(nowMs + SPAWN_LOCK_MS).toISOString() });
+  if (lock.value !== 1) {
+    console.log('chat-critters: another spawn is being started right now, skipping');
+    return null;
+  }
   const minutes = Math.max(1, Number(config.despawnMinutes) || 4);
   const spawn = {
     id: `${nowMs}-${Math.floor(Math.random() * 1e9)}`,
@@ -314,15 +342,20 @@ export async function startSpawn(critter, nowMs = Date.now()) {
   };
   await setVar(KEYS.spawn, spawn, { expiresAt: new Date(nowMs + DAY_MS).toISOString() });
 
-  const { value: dex } = await getVar(KEYS.dex);
-  const book = dex && typeof dex === 'object' ? dex : {};
-  if (!book[critter.key] || book[critter.key].rarity !== critter.rarity || book[critter.key].name !== critter.name) {
-    book[critter.key] = { name: critter.name, rarity: critter.rarity };
-    await setVar(KEYS.dex, book);
-  }
-
   const { prefix } = await textContext();
   await broadcast(fill(config.spawnMessage, { critter: critter.name, rarity: critter.rarity, prefix, minutes }));
+
+  // The dex is only a name cache for critters removed from the config later: never let it break a spawn.
+  try {
+    const { value: dex } = await getVar(KEYS.dex);
+    const book = dex && typeof dex === 'object' ? dex : {};
+    if (!book[critter.key] || book[critter.key].rarity !== critter.rarity || book[critter.key].name !== critter.name) {
+      book[critter.key] = { name: critter.name, rarity: critter.rarity };
+      await setVar(KEYS.dex, book);
+    }
+  } catch (err) {
+    console.error(`chat-critters: could not update the dex: ${err?.message ?? err}`);
+  }
   return spawn;
 }
 
@@ -334,6 +367,35 @@ export async function onlineCount() {
     limit: PAGE_SIZE,
   });
   return res.data.data.length;
+}
+
+/**
+ * True when a player chatted on this server since `sinceMs`. Reads the event log once per spawn check
+ * instead of running a hook on every chat message. If the event log cannot be read, assume chat is active.
+ */
+export async function chattedSince(sinceMs) {
+  try {
+    const res = await takaro.event.eventControllerSearch({
+      filters: { eventName: ['chat-message'], gameserverId: [data.gameServerId] },
+      greaterThan: { createdAt: new Date(sinceMs).toISOString() },
+      sortBy: 'createdAt',
+      sortDirection: 'desc',
+      limit: 50,
+    });
+    return res.data.data.some((event) => Boolean(event.playerId));
+  } catch (err) {
+    console.error(`chat-critters: could not read chat events, assuming chat is active: ${err?.message ?? err}`);
+    return true;
+  }
+}
+
+/**
+ * Ends a spawn for good: takes its claim gate so a catch that is still running can no longer win it.
+ * Returns true when this caller took the gate (nobody caught it), false when a catch got there first.
+ */
+export async function closeSpawn(spawn, nowMs = Date.now()) {
+  const gate = await increment(`${KEYS.claimPrefix}${spawn.id}`, 1, { expiresAt: new Date(nowMs + DAY_MS).toISOString() });
+  return gate.value === 1;
 }
 
 export async function playerName(playerId) {

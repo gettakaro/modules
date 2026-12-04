@@ -34,7 +34,8 @@
         "title": "Minimum online players",
         "default": 1,
         "minimum": 1,
-        "description": "No critters appear while fewer players are online."
+        "description": "No critters appear while fewer players are online.",
+        "maximum": 100
       },
       "requireRecentChat": {
         "type": "boolean",
@@ -510,13 +511,7 @@
       ]
     }
   },
-  "hooks": {
-    "on-chat": {
-      "eventType": "chat-message",
-      "description": "Remembers when players last chatted, so critters only appear in an active chat.",
-      "function": "src/hooks/on-chat/index.js"
-    }
-  },
+  "hooks": {},
   "cronJobs": {
     "spawnTick": {
       "temporalValue": "*/5 * * * *",
