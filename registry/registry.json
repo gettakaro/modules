@@ -109,6 +109,23 @@
       ]
     },
     {
+      "name": "chat-critters",
+      "description": "Collectible creatures pop up in chat; the first player to type catch <name> keeps it. Rarities with weights and sell values, seasonal sets (Christmas, Halloween...), collection view, selling for currency and a leaderboard. Spawns only when players are online and chat is active. Atomic catches and sells: one winner, no double sells.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "d10bc12472807cd651504245b24fa703845c4e1c3bc8ca95fba64a08c8febb26",
+          "requiredCapabilities": [
+            "chat.send"
+          ]
+        }
+      ]
+    },
+    {
       "name": "chat-faq-bot",
       "description": "Answers common player questions in chat automatically. Match FAQ entries by keywords (any/all words) or regex, reply privately or publicly, with server and per-player cooldowns so it never spams. Placeholders {player} {prefix} {currency} plus your own. Players type faq to see topics; admins use faqlist and faqtest.",
       "latestVersion": "1.0.0",
