@@ -1,0 +1,266 @@
+{
+  "name": "marriage",
+  "author": "Takaro",
+  "description": "Marriage for roleplay and community servers. A player proposes with marry <player>; the other player answers with acceptmarry or denymarry before the proposal expires. The wedding is announced in chat. One partner at a time. Couples see each other with partner, teleport to each other with partnertp (cost and cooldown), send currency with partnergift (min, max and fee) and get an anniversary bonus every 7 and 30 days, paid once per anniversary. divorce ends it for both. Wedding and divorce fees are optional.",
+  "summary": "Roleplay marriage: marry <player> proposes, the other answers with acceptmarry or denymarry before it expires. The wedding is announced in chat, one partner at a time. Couples get partner (info), partnertp (teleport, cost and cooldown), partnergift (send currency, min/max/fee) and an anniversary bonus every 7 and 30 days, paid once. divorce ends it for both. Optional wedding and divorce fees.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "minTakaroVersion": "2.7.0",
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "proposalTimeoutMinutes": {
+        "type": "integer",
+        "title": "Proposal timeout (minutes)",
+        "description": "How long a proposal stays open. After that it expires and the player can propose again.",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 1440
+      },
+      "weddingFee": {
+        "type": "integer",
+        "title": "Wedding fee",
+        "description": "Currency the proposing player pays when the proposal is accepted. 0 = free. Only charged when the economy is enabled.",
+        "default": 100,
+        "minimum": 0
+      },
+      "announceWeddings": {
+        "type": "boolean",
+        "title": "Announce weddings",
+        "description": "Send the wedding message to the whole server.",
+        "default": true
+      },
+      "weddingMessage": {
+        "type": "string",
+        "title": "Wedding message",
+        "description": "Server message for a wedding. {player1} is the player who proposed, {player2} the player who said yes.",
+        "default": "Wedding bells! {player1} and {player2} are now married. Congratulations!",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "divorceFee": {
+        "type": "integer",
+        "title": "Divorce fee",
+        "description": "Currency the player who asks for the divorce pays. 0 = free. Only charged when the economy is enabled. Staff can always end a marriage for free with forcedivorce.",
+        "default": 100,
+        "minimum": 0
+      },
+      "announceDivorces": {
+        "type": "boolean",
+        "title": "Announce divorces",
+        "description": "Tell the whole server when a couple divorces. Off: only the two players are told.",
+        "default": false
+      },
+      "teleportCost": {
+        "type": "integer",
+        "title": "Partner teleport cost",
+        "description": "Currency partnertp costs. 0 = free. Only charged when the economy is enabled. Refunded when the teleport fails.",
+        "default": 25,
+        "minimum": 0
+      },
+      "teleportCooldownMinutes": {
+        "type": "integer",
+        "title": "Partner teleport cooldown (minutes)",
+        "description": "Minutes between two partnertp uses of one player. 0 = no cooldown.",
+        "default": 10,
+        "minimum": 0,
+        "maximum": 10080
+      },
+      "giftMin": {
+        "type": "integer",
+        "title": "Smallest gift",
+        "description": "Smallest amount partnergift can send.",
+        "default": 1,
+        "minimum": 1
+      },
+      "giftMax": {
+        "type": "integer",
+        "title": "Largest gift",
+        "description": "Largest amount one partnergift can send. 0 = no limit.",
+        "default": 10000,
+        "minimum": 0
+      },
+      "giftFeePercent": {
+        "type": "number",
+        "title": "Gift fee (%)",
+        "description": "Extra fee on a gift, as a percentage of the amount, paid by the sender and removed from the economy. 0 = no fee. Rounded up to whole currency.",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 100
+      },
+      "anniversaries": {
+        "type": "array",
+        "title": "Anniversary bonuses",
+        "description": "Every couple gets the bonus each time their marriage reaches a multiple of 'every N days'. When several rules match on the same day, only the largest bonus is paid. Both partners get the bonus.",
+        "default": [
+          { "everyDays": 7, "bonus": 50 },
+          { "everyDays": 30, "bonus": 250 }
+        ],
+        "maxItems": 10,
+        "items": {
+          "type": "object",
+          "title": "Anniversary",
+          "properties": {
+            "everyDays": {
+              "type": "integer",
+              "title": "Every N days",
+              "description": "The bonus is paid on day N, 2N, 3N and so on of the marriage.",
+              "minimum": 1,
+              "default": 7
+            },
+            "bonus": {
+              "type": "integer",
+              "title": "Bonus per partner",
+              "description": "Currency each partner gets. 0 = only the announcement.",
+              "minimum": 0,
+              "default": 50
+            }
+          },
+          "required": ["everyDays", "bonus"],
+          "additionalProperties": false
+        }
+      },
+      "announceAnniversaries": {
+        "type": "boolean",
+        "title": "Announce anniversaries",
+        "description": "Congratulate the couple in server chat on an anniversary.",
+        "default": true
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "permissions": [
+    {
+      "permission": "MARRIAGE_USE",
+      "friendlyName": "Marry and send gifts",
+      "description": "Allows a player to propose (marry), accept a proposal (acceptmarry) and send currency to their partner (partnergift). Denying, viewing the partner and divorcing need no permission.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "MARRIAGE_TELEPORT",
+      "friendlyName": "Teleport to partner",
+      "description": "Allows a married player to teleport to their online partner with partnertp.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "MARRIAGE_MANAGE",
+      "friendlyName": "Manage marriages",
+      "description": "Staff: end any player's marriage for free with forcedivorce.",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "marry": {
+      "trigger": "marry",
+      "description": "Propose to another player",
+      "helpText": "marry <player>: propose to an online player. They answer with acceptmarry or denymarry.",
+      "function": "src/commands/marry/index.js",
+      "arguments": [
+        {
+          "name": "target",
+          "type": "player",
+          "defaultValue": null,
+          "helpText": "The online player to propose to.",
+          "position": 0
+        }
+      ]
+    },
+    "acceptmarry": {
+      "trigger": "acceptmarry",
+      "description": "Accept a marriage proposal",
+      "helpText": "acceptmarry [player]: say yes to a proposal. Give the name when several players proposed.",
+      "function": "src/commands/acceptmarry/index.js",
+      "arguments": [
+        {
+          "name": "player",
+          "type": "string",
+          "defaultValue": "*",
+          "helpText": "Name of the player whose proposal to accept (optional).",
+          "position": 0
+        }
+      ]
+    },
+    "denymarry": {
+      "trigger": "denymarry",
+      "description": "Decline a marriage proposal",
+      "helpText": "denymarry [player]: say no to a proposal. Give the name when several players proposed.",
+      "function": "src/commands/denymarry/index.js",
+      "arguments": [
+        {
+          "name": "player",
+          "type": "string",
+          "defaultValue": "*",
+          "helpText": "Name of the player whose proposal to decline (optional).",
+          "position": 0
+        }
+      ]
+    },
+    "partner": {
+      "trigger": "partner",
+      "description": "Show your partner",
+      "helpText": "partner: who you are married to, since when, the next anniversary and whether they are online.",
+      "function": "src/commands/partner/index.js",
+      "arguments": []
+    },
+    "partnertp": {
+      "trigger": "partnertp",
+      "description": "Teleport to your partner",
+      "helpText": "partnertp: teleport to your online partner (cost and cooldown may apply).",
+      "function": "src/commands/partnertp/index.js",
+      "arguments": []
+    },
+    "partnergift": {
+      "trigger": "partnergift",
+      "description": "Send currency to your partner",
+      "helpText": "partnergift <amount>: send currency to your partner.",
+      "function": "src/commands/partnergift/index.js",
+      "arguments": [
+        {
+          "name": "amount",
+          "type": "number",
+          "defaultValue": null,
+          "helpText": "How much to send.",
+          "position": 0
+        }
+      ]
+    },
+    "divorce": {
+      "trigger": "divorce",
+      "description": "End your marriage",
+      "helpText": "divorce: end your marriage (a fee may apply). Your partner is told.",
+      "function": "src/commands/divorce/index.js",
+      "arguments": []
+    },
+    "forcedivorce": {
+      "trigger": "forcedivorce",
+      "description": "Staff: end a player's marriage",
+      "helpText": "forcedivorce <player>: end this player's marriage for free (staff).",
+      "function": "src/commands/forcedivorce/index.js",
+      "arguments": [
+        {
+          "name": "target",
+          "type": "player",
+          "defaultValue": null,
+          "helpText": "A player in the marriage to end.",
+          "position": 0
+        }
+      ]
+    }
+  },
+  "cronJobs": {
+    "anniversary-check": {
+      "temporalValue": "5 * * * *",
+      "description": "Every hour: pays the anniversary bonus to couples that reached an anniversary today (once per anniversary) and announces it.",
+      "function": "src/cronjobs/anniversary-check/index.js"
+    }
+  },
+  "functions": {
+    "marriage-helpers": {
+      "function": "src/functions/marriage-helpers.js"
+    }
+  }
+}
