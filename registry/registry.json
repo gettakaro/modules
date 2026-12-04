@@ -368,6 +368,23 @@
       ]
     },
     {
+      "name": "idle-business",
+      "description": "Tycoon currency sink: buy and upgrade businesses (config list) that earn only while you are online. Income adds up every N minutes into an uncollected balance (capped), collect pays it out. sellbusiness refunds a share, tycoons ranks the biggest investors, VIP permission count = bonus income %. All games.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "95177110e25bbe84357388bafc76e97e0e0474c9f0fe522b1d516cbe9b94aa02",
+          "requiredCapabilities": [
+            "chat.send"
+          ]
+        }
+      ]
+    },
+    {
       "name": "ip-watch",
       "description": "IP Watch: an anti-cheat helper. When a player joins from a new IP, it checks if that IP is shared with other players (possible alt or shared account), if the country changed, and optionally if the IP is a VPN or proxy. By default it only alerts admins in game (IP_WATCH_ALERTS) and optionally in a Discord channel; each rule can also kick or ban. Admins can run ipcheck <player>. Raw IPs are masked by default.",
       "latestVersion": "1.0.0",

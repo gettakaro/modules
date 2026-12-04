@@ -1,0 +1,223 @@
+{
+  "name": "idle-business",
+  "author": "Takaro",
+  "description": "A tycoon game that rewards playing on your server. Players buy businesses (default: Lemonade Stand, Scrap Yard, Trading Post, Bunker Bar) with currency and upgrade them level by level. Businesses only earn while their owner is online: every few minutes (default 10) income is added to an uncollected balance, capped (default 12 hours of income) so nobody hoards while AFK. Players cash out with collect, can sell a business for part of what they paid and compete on the tycoons leaderboard. A VIP permission adds bonus income. Every business, price, income and level cap is config. Works on every game.",
+  "summary": "Tycoon currency sink: buy and upgrade businesses (config list) that earn only while you are online. Income adds up every N minutes into an uncollected balance (capped), collect pays it out. sellbusiness refunds a share, tycoons ranks the biggest investors, VIP permission count = bonus income %. All games.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "businesses": {
+        "type": "array",
+        "title": "Businesses",
+        "description": "What players can buy. Each player can own one of each. Income at level N = income x N. Upgrading from level N costs price x (growth/100)^N.",
+        "items": {
+          "type": "object",
+          "title": "Business",
+          "required": [
+            "name",
+            "buyPrice",
+            "incomePerInterval"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "minLength": 1,
+              "maxLength": 40,
+              "description": "Shown to players and typed to buy it. Keep it unique. Renaming retires the old one: owners can still sell it."
+            },
+            "buyPrice": {
+              "type": "integer",
+              "title": "Buy price",
+              "minimum": 1,
+              "maximum": 1000000000,
+              "description": "Currency to buy it (level 1)."
+            },
+            "incomePerInterval": {
+              "type": "integer",
+              "title": "Income per interval (level 1)",
+              "minimum": 0,
+              "maximum": 10000000,
+              "description": "Currency earned per income interval at level 1, while the owner is online."
+            },
+            "upgradeGrowthPercent": {
+              "type": "integer",
+              "title": "Upgrade cost growth (%)",
+              "minimum": 100,
+              "maximum": 1000,
+              "default": 160,
+              "description": "Each upgrade costs this % of the previous one. 160 = x1.6 per level."
+            },
+            "maxLevel": {
+              "type": "integer",
+              "title": "Max level",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 10,
+              "description": "Highest level. 1 = cannot be upgraded."
+            }
+          }
+        },
+        "default": [
+          { "name": "Lemonade Stand", "buyPrice": 500, "incomePerInterval": 10, "upgradeGrowthPercent": 160, "maxLevel": 10 },
+          { "name": "Scrap Yard", "buyPrice": 2000, "incomePerInterval": 45, "upgradeGrowthPercent": 160, "maxLevel": 10 },
+          { "name": "Trading Post", "buyPrice": 7500, "incomePerInterval": 180, "upgradeGrowthPercent": 165, "maxLevel": 10 },
+          { "name": "Bunker Bar", "buyPrice": 25000, "incomePerInterval": 650, "upgradeGrowthPercent": 170, "maxLevel": 10 }
+        ]
+      },
+      "incomeIntervalMinutes": {
+        "type": "integer",
+        "title": "Income interval (minutes)",
+        "minimum": 1,
+        "maximum": 1440,
+        "default": 10,
+        "description": "Every this many minutes, online players earn one round of income."
+      },
+      "maxUncollectedHours": {
+        "type": "integer",
+        "title": "Max uncollected (hours of income)",
+        "minimum": 1,
+        "maximum": 720,
+        "default": 12,
+        "description": "Uncollected earnings stop growing at this many hours of income, so players have to come back and collect."
+      },
+      "sellRefundPercent": {
+        "type": "integer",
+        "title": "Sell refund (%)",
+        "minimum": 0,
+        "maximum": 100,
+        "default": 50,
+        "description": "Selling a business pays back this % of everything spent on it (buy + upgrades). 0 = selling gives nothing back."
+      },
+      "leaderboardSize": {
+        "type": "integer",
+        "title": "Leaderboard size",
+        "minimum": 1,
+        "maximum": 25,
+        "default": 10,
+        "description": "How many players tycoons shows."
+      },
+      "announcePurchases": {
+        "type": "boolean",
+        "title": "Announce purchases",
+        "default": false,
+        "description": "Tell the whole server when someone buys a business."
+      },
+      "notifyWhenFull": {
+        "type": "boolean",
+        "title": "Tell players when storage is full",
+        "default": true,
+        "description": "Send a private message once when a player's uncollected earnings reach the cap."
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "uiSchema": {},
+  "permissions": [
+    {
+      "permission": "IDLE_BUSINESS_USE",
+      "friendlyName": "Idle business: play",
+      "description": "Buy, upgrade, sell and collect businesses and see the lists. Give it to the Player role.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "IDLE_BUSINESS_VIP_BONUS",
+      "friendlyName": "Idle business: bonus income",
+      "description": "Count = extra business income in percent (25 = +25%, max 500). Give it to VIP roles.",
+      "canHaveCount": true
+    }
+  ],
+  "commands": {
+    "businesses": {
+      "trigger": "businesses",
+      "description": "List the businesses you can buy, with prices and income.",
+      "helpText": "businesses = what you can buy, the price and what it earns while you are online.",
+      "function": "src/commands/businesses/index.js",
+      "arguments": []
+    },
+    "buybusiness": {
+      "trigger": "buybusiness",
+      "description": "Buy a business.",
+      "helpText": "buybusiness <name or number> = buy a business from the businesses list.",
+      "function": "src/commands/buybusiness/index.js",
+      "arguments": [
+        {
+          "name": "business",
+          "type": "string",
+          "helpText": "Business name or number from the list",
+          "position": 0,
+          "defaultValue": "-"
+        }
+      ]
+    },
+    "upgradebusiness": {
+      "trigger": "upgradebusiness",
+      "description": "Upgrade a business you own to the next level.",
+      "helpText": "upgradebusiness <name or number> = raise its level, it earns more.",
+      "function": "src/commands/upgradebusiness/index.js",
+      "arguments": [
+        {
+          "name": "business",
+          "type": "string",
+          "helpText": "Business name or number from the list",
+          "position": 0,
+          "defaultValue": "-"
+        }
+      ]
+    },
+    "sellbusiness": {
+      "trigger": "sellbusiness",
+      "description": "Sell a business you own for part of what you spent on it.",
+      "helpText": "sellbusiness <name or number> = sell it back for a share of what you paid.",
+      "function": "src/commands/sellbusiness/index.js",
+      "arguments": [
+        {
+          "name": "business",
+          "type": "string",
+          "helpText": "Business name or number from the list",
+          "position": 0,
+          "defaultValue": "-"
+        }
+      ]
+    },
+    "mybusiness": {
+      "trigger": "mybusiness",
+      "description": "Show your businesses, levels and uncollected earnings.",
+      "helpText": "mybusiness = your businesses, their income and what is waiting to be collected.",
+      "function": "src/commands/mybusiness/index.js",
+      "arguments": []
+    },
+    "collect": {
+      "trigger": "collect",
+      "description": "Collect what your businesses earned.",
+      "helpText": "collect = move your uncollected business earnings into your wallet.",
+      "function": "src/commands/collect/index.js",
+      "arguments": []
+    },
+    "tycoons": {
+      "trigger": "tycoons",
+      "description": "Leaderboard of the biggest business owners.",
+      "helpText": "tycoons = players who invested the most in businesses.",
+      "function": "src/commands/tycoons/index.js",
+      "arguments": []
+    }
+  },
+  "cronJobs": {
+    "earn": {
+      "temporalValue": "* * * * *",
+      "description": "Once per income interval: adds business income for every online owner (capped). Runs every minute but pays each interval only once.",
+      "function": "src/cronjobs/earn/index.js"
+    }
+  },
+  "functions": {
+    "ib-helpers": {
+      "function": "src/functions/ib-helpers.js"
+    }
+  }
+}
