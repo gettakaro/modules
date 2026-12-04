@@ -213,7 +213,7 @@
         },
         {
           "version": "1.0.1",
-          "sha256": "a6cf3e8331f3e6771a3b6c1baa6586a67530070667707af2cc5b60eb0b685498",
+          "sha256": "a2d0301db121dcb880fba0018435adc2432720e6893e2b4518b998629f1333ca",
           "requiredCapabilities": [
             "chat.send",
             "items.give"

@@ -290,7 +290,7 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'a payout gate error pays nothing, tells the player and keeps currency quests counting',
+    name: 'a payout gate hiccup is retried and paid once',
     module: MODULE,
     now: NOW,
     currency: 0,
@@ -304,11 +304,73 @@ const tests = [
     test: async function () {
       const result = await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
       expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
+      expect(this.pms()).to.include('Quest complete: Kill 4 zombies! Reward: 100 test coin.');
+    },
+  }),
+
+  createModuleTest({
+    name: 'a gate create that timed out after writing is read back and paid once',
+    module: MODULE,
+    now: NOW,
+    currency: 0,
+    userConfig: { quests: [KILL, PLAY] },
+    setup: function () {
+      seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
+      const t = this;
+      this.client.stubs.variable.variableControllerCreate?.onFirstCall().callsFake(async (body: any) => {
+        t.variables.insert({ ...body });
+        throw new Error('timeout of 10000ms exceeded');
+      });
+    },
+    test: async function () {
+      const result = await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
+      expect(this.variables.all.filter((r) => r.key === `dq_paid:${TODAY}:kill-zombies`)).to.have.length(1);
+    },
+  }),
+
+  createModuleTest({
+    name: 'an unclear payout pays nothing now, reopens the quest and pays on the next progress',
+    module: MODULE,
+    now: NOW,
+    currency: 0,
+    userConfig: { quests: [KILL, PLAY] },
+    setup: function () {
+      seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
+      const err = Object.assign(new Error('Request failed with status code 500'), { status: 500 });
+      this.client.stubs.variable.variableControllerCreate?.onCall(0).rejects(err);
+      this.client.stubs.variable.variableControllerCreate?.onCall(1).rejects(err);
+    },
+    test: async function () {
+      await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
       expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
-      expect(this.pms()).to.include('Quest complete: Kill 4 zombies! The reward could not be paid. Ask an admin.');
-      const state = stateOf(this, this.pog.playerId);
-      expect(state.quests[0].done).to.be.true;
+      let state = stateOf(this, this.pog.playerId);
+      expect(state.quests[0].done).to.be.false;
+      expect(state.quests[0].progress).to.equal(3);
       expect(state.ignoreCredits).to.deep.equal([]);
+      expect(this.pms().some((m: string) => m.includes('could not be paid right now'))).to.be.true;
+
+      await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
+      state = stateOf(this, this.pog.playerId);
+      expect(state.quests[0].done).to.be.true;
+    },
+  }),
+
+  createModuleTest({
+    name: 'a quest without a reward needs no payout gate',
+    module: MODULE,
+    now: NOW,
+    userConfig: { quests: [{ ...KILL, rewardCurrency: 0 }, PLAY] },
+    setup: function () {
+      seed.call(this, { quests: [{ ...active(KILL, 3), rewardCurrency: 0 }, active(PLAY)] });
+    },
+    test: async function () {
+      await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
+      expect(this.pms()).to.include('Quest complete: Kill 4 zombies!');
+      expect(this.variables.all.filter((r) => r.key.startsWith('dq_paid:'))).to.have.length(0);
     },
   }),
 
@@ -338,12 +400,29 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'a new day that cannot be saved (not a conflict) fails the command',
+    name: 'a day gate that cannot be created (e.g. variable quota full) still hands out quests',
     module: MODULE,
     now: NOW,
     userConfig: { quests: [KILL] },
     setup: function () {
       this.client.stubs.variable.variableControllerCreate?.onFirstCall().rejects(
+        Object.assign(new Error('Request failed with status code 400'), { status: 400 }),
+      );
+    },
+    test: async function () {
+      const result = await this.runCommand('quests');
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(stateOf(this, this.pog.playerId).quests.map((q: { id: string }) => q.id)).to.deep.equal(['kill-zombies']);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a new day that cannot be saved (not a conflict) fails the command',
+    module: MODULE,
+    now: NOW,
+    userConfig: { quests: [KILL] },
+    setup: function () {
+      this.client.stubs.variable.variableControllerCreate?.onCall(1).rejects(
         Object.assign(new Error('Request failed with status code 400'), { status: 400 }),
       );
     },
