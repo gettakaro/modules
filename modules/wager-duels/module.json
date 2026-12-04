@@ -1,0 +1,183 @@
+{
+  "name": "wager-duels",
+  "author": "Takaro",
+  "description": "Real PvP duels with a currency bet. `wager <player> <amount>` challenges another online player; they answer with `acceptwager` or `declinewager` within a few minutes. On accept both stakes are taken and held by the module, and optionally both players are teleported to two arena spots. The first of the two to kill the other inside the fight window wins both stakes minus a configurable house cut. No kill in time means both stakes are refunded; a player who leaves mid-duel either forfeits or gets a refund (configurable). `wagers` shows your duel, `cancelwager` withdraws your own challenge. One duel per player, min/max stake, cooldown, no wagering against yourself, and every stake is paid out or refunded exactly once. Kills are read from player-death events with an attacker, or from a server log line such as 7 Days to Die's `GMSG: Player 'Victim' killed by 'Killer'` (pattern configurable).",
+  "summary": "Real PvP duels for a currency bet: `wager <player> <amount>`, `acceptwager`, both stakes held, the killer takes the pot minus a house cut. Timeouts refund, leaving forfeits or refunds (configurable), optional arena teleport, one duel per player, min/max stake and cooldown. Needs the game to report PvP kills (player-death attacker or a `killed by` log line).",
+  "version": "1.0.0",
+  "supportedGames": ["all"],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "minStake": {
+        "type": "integer",
+        "title": "Minimum stake",
+        "description": "Smallest amount each player can put in.",
+        "default": 10,
+        "minimum": 1
+      },
+      "maxStake": {
+        "type": "integer",
+        "title": "Maximum stake",
+        "description": "Biggest amount each player can put in. 0 = no limit.",
+        "default": 10000,
+        "minimum": 0
+      },
+      "acceptMinutes": {
+        "type": "number",
+        "title": "Time to accept (minutes)",
+        "description": "How long the challenged player has to type acceptwager.",
+        "default": 2,
+        "minimum": 1,
+        "maximum": 60
+      },
+      "fightMinutes": {
+        "type": "number",
+        "title": "Fight window (minutes)",
+        "description": "How long the duel lasts after it is accepted. No kill in this time = both stakes refunded.",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 120
+      },
+      "houseCutPercent": {
+        "type": "number",
+        "title": "House cut (%)",
+        "description": "Part of the pot the server keeps when someone wins. 0 = the winner gets the full pot. Refunds are always in full.",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 100
+      },
+      "cooldownMinutes": {
+        "type": "number",
+        "title": "Challenge cooldown (minutes)",
+        "description": "Minutes a player must wait between two challenges. 0 = no cooldown.",
+        "default": 5,
+        "minimum": 0
+      },
+      "onDisconnect": {
+        "type": "string",
+        "title": "When a duelist leaves",
+        "description": "What happens when one of the two players leaves the server during an accepted duel: refund both stakes, or the player who left forfeits and the other wins.",
+        "enum": ["refund", "forfeit"],
+        "default": "refund"
+      },
+      "announce": {
+        "type": "boolean",
+        "title": "Announce duels",
+        "description": "Tell the whole server when a duel starts and who won it.",
+        "default": true
+      },
+      "arenaSpot1": {
+        "type": "string",
+        "title": "Arena spot 1 (x y z)",
+        "description": "Where the challenger is teleported when a duel starts, as three numbers, e.g. \"100 64 -200\". Leave both arena spots empty to fight where the players stand. Games that cannot teleport skip this.",
+        "default": ""
+      },
+      "arenaSpot2": {
+        "type": "string",
+        "title": "Arena spot 2 (x y z)",
+        "description": "Where the challenged player is teleported when a duel starts. Both spots must be set for the arena to be used.",
+        "default": ""
+      },
+      "killLogPattern": {
+        "type": "string",
+        "title": "Kill log pattern",
+        "description": "For games that report PvP kills only in the server log. A JavaScript regular expression with the named groups 'victim' and 'killer'; only tried on log lines that contain 'killed by', never on chat lines. Anchor it (^...$) so text inside other lines cannot match. The default matches vanilla 7 Days to Die. Leave empty to turn the log source off.",
+        "default": "^(?:\\S+ \\S+ INF )?GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'$"
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "uiSchema": {},
+  "permissions": [
+    {
+      "permission": "WAGER_DUELS_USE",
+      "friendlyName": "Use wager duels",
+      "description": "Allows a player to challenge, accept, decline and view wager duels.",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "wager": {
+      "trigger": "wager",
+      "description": "Challenge a player to a PvP duel for currency",
+      "helpText": "Usage: wager <player> <amount>. Both of you put in the amount; whoever kills the other first takes the pot.",
+      "function": "src/commands/wager/index.js",
+      "arguments": [
+        {
+          "name": "target",
+          "type": "player",
+          "defaultValue": null,
+          "helpText": "The player to challenge",
+          "position": 0
+        },
+        {
+          "name": "amount",
+          "type": "number",
+          "defaultValue": null,
+          "helpText": "How much each player puts in",
+          "position": 1
+        }
+      ]
+    },
+    "accept-wager": {
+      "trigger": "acceptwager",
+      "description": "Accept the wager duel someone challenged you to",
+      "helpText": "Takes your stake and starts the fight.",
+      "function": "src/commands/accept-wager/index.js",
+      "arguments": []
+    },
+    "decline-wager": {
+      "trigger": "declinewager",
+      "description": "Decline the wager duel someone challenged you to",
+      "helpText": "No money is taken.",
+      "function": "src/commands/decline-wager/index.js",
+      "arguments": []
+    },
+    "cancel-wager": {
+      "trigger": "cancelwager",
+      "description": "Withdraw your own wager challenge before it is accepted",
+      "helpText": "No money is taken.",
+      "function": "src/commands/cancel-wager/index.js",
+      "arguments": []
+    },
+    "wagers": {
+      "trigger": "wagers",
+      "description": "Show your wager duel",
+      "helpText": "Shows your open challenge or running duel and the time left.",
+      "function": "src/commands/wagers/index.js",
+      "arguments": []
+    }
+  },
+  "hooks": {
+    "on-player-death": {
+      "eventType": "player-death",
+      "description": "Ends a duel when one duelist kills the other (player-death event with an attacker)",
+      "function": "src/hooks/on-player-death/index.js"
+    },
+    "on-kill-log": {
+      "eventType": "log",
+      "regex": "killed by",
+      "description": "Ends a duel when a server log line reports one duelist killing the other (default: 7 Days to Die's GMSG line)",
+      "function": "src/hooks/on-kill-log/index.js"
+    },
+    "on-disconnect": {
+      "eventType": "player-disconnected",
+      "description": "Cancels challenges and refunds or forfeits running duels when a duelist leaves",
+      "function": "src/hooks/on-disconnect/index.js"
+    }
+  },
+  "cronJobs": {
+    "wager-tick": {
+      "temporalValue": "* * * * *",
+      "description": "Expires unanswered challenges and refunds duels whose fight window ran out",
+      "function": "src/cronjobs/wager-tick/index.js"
+    }
+  },
+  "functions": {
+    "wager-helpers": {
+      "function": "src/functions/wager-helpers.js"
+    }
+  }
+}

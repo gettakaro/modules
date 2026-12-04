@@ -972,6 +972,24 @@
       ]
     },
     {
+      "name": "wager-duels",
+      "description": "Real PvP duels for a currency bet: `wager <player> <amount>`, `acceptwager`, both stakes held, the killer takes the pot minus a house cut. Timeouts refund, leaving forfeits or refunds (configurable), optional arena teleport, one duel per player, min/max stake and cooldown. Needs the game to report PvP kills (player-death attacker or a `killed by` log line).",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "6c728b2d39d40dda62fa374a804ae15669f812f0a08a5e78d25733f2a54ff8d9",
+          "requiredCapabilities": [
+            "chat.send",
+            "players.teleport"
+          ]
+        }
+      ]
+    },
+    {
       "name": "warn-system",
       "description": "Warn System — staff warn players with a reason; warnings are stored with date and staff name, expire after a set number of days, and escalate automatically (by default 3 warnings = kick, 5 = 24-hour ban, 7 = permanent ban). Players can check their own warnings, staff can check and remove anyone's. Optional public broadcast and Discord log.",
       "latestVersion": "1.0.0",
