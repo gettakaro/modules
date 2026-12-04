@@ -1,6 +1,7 @@
 import { takaro, checkPermission } from '@takaro/helpers';
 
 export const STATE_KEY = 'dq_state';
+export const PAID_KEY_PREFIX = 'dq_paid:';
 export const QUEST_TYPES = ['kill', 'death', 'playtime', 'shop', 'currency', 'chat', 'command'];
 // A playtime tick only counts when the previous one is this recent; longer gaps mean the player was away.
 export const MAX_TICK_GAP_MS = 15 * 60 * 1000;
@@ -261,20 +262,70 @@ export async function ensureToday(ctx, playerId) {
     lastTick: quests.some((q) => q.type === 'playtime') ? ctx.now.toISOString() : null,
     ignoreCredits: [],
   };
+  // `fresh` only means "announce the new quests": the new day is saved right here. Several handlers can
+  // start the same player's day together (one chat line fires the chat hook and the command). The
+  // variable key is unique, so only one create wins; the others get a 409 and use the winner's day.
   record.fresh = true;
-  // Save the new day at once. Several handlers can start the same player's day together (a chat line
-  // fires the chat hook and the command); the variable key is unique, so only one create wins and the
-  // others get a 409. The losers reload the winner's quests instead of failing.
+  const created = !record.variableId;
   try {
     await saveState(ctx, playerId, record);
   } catch (err) {
-    if (httpStatus(err) !== 409 || record.variableId) throw err;
+    if (httpStatus(err) !== 409 || !created) throw err;
     const winner = await loadState(ctx, playerId);
-    if (!winner.state || winner.state.day !== today) throw err;
-    winner.fresh = false;
-    return winner;
+    if (!winner.variableId) throw err;
+    if (winner.state && winner.state.day === today) {
+      winner.fresh = false;
+      return winner;
+    }
+    // The winner started a moment earlier, before the reset: write today over it.
+    record.variableId = winner.variableId;
+    await saveState(ctx, playerId, record);
+  }
+  if (!created) {
+    // Updates never conflict: if another handler also started today, keep whatever was stored last so
+    // every handler tracks the same quests. Payouts are gated per quest (claimPayout), never by state.
+    const stored = await loadState(ctx, playerId);
+    if (stored.state && stored.state.day === today && JSON.stringify(stored.state.quests) !== JSON.stringify(record.state.quests)) {
+      stored.fresh = false;
+      return stored;
+    }
   }
   return record;
+}
+
+/**
+ * Atomic once-per-day gate for one payout (a quest id, or '__bonus'). Creating the row is the gate:
+ * the key is unique per player, so of several handlers paying the same quest only one wins, even when
+ * they worked from stale copies of the state. Yesterday's row is deleted by its own id and recreated.
+ */
+async function claimPayout(ctx, playerId, slot, day) {
+  const key = `${PAID_KEY_PREFIX}${slot}`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await takaro.variable.variableControllerCreate({
+        key,
+        value: day,
+        gameServerId: ctx.gameServerId,
+        moduleId: ctx.moduleId,
+        playerId,
+      });
+      return true;
+    } catch (err) {
+      if (httpStatus(err) !== 409) throw err;
+    }
+    const res = await takaro.variable.variableControllerSearch({
+      filters: { key: [key], gameServerId: [ctx.gameServerId], moduleId: [ctx.moduleId], playerId: [playerId] },
+    });
+    const row = res.data.data[0];
+    if (!row) continue;
+    if (row.value === day) return false;
+    try {
+      await takaro.variable.variableControllerDelete(row.id);
+    } catch (err) {
+      if (httpStatus(err) !== 404) throw err;
+    }
+  }
+  return false;
 }
 
 function httpStatus(err) {
@@ -420,8 +471,8 @@ export async function trackProgress(ctx, playerId, type, amount, matches = () =>
   state.ignoreCredits = state.ignoreCredits.slice(-20);
 
   if (!record.fresh && !progressed && !options.dirty) return false;
-  // Persist before paying, so a failure or a racing event can never pay the same quest twice.
-  await saveState(ctx, playerId, record);
+  // Persist before paying; claimPayout makes sure a racing event can never pay the same quest twice.
+  if (progressed || options.dirty) await saveState(ctx, playerId, record);
 
   if (record.fresh) {
     const prefix = await getSetting(ctx, 'commandPrefix', '/');
@@ -429,11 +480,12 @@ export async function trackProgress(ctx, playerId, type, amount, matches = () =>
   }
   for (const message of messages) await pm(ctx, playerId, message);
   for (const quest of completed) {
+    if (!(await claimOrLog(ctx, playerId, quest.id, state.day))) continue;
     const got = await payQuest(ctx, playerId, quest);
     const suffix = got.length ? ` Reward: ${got.join(', ')}.` : '';
     await pm(ctx, playerId, `Quest complete: ${await describeQuest(ctx, quest)}!${suffix}`);
   }
-  if (payBonus) {
+  if (payBonus && (await claimOrLog(ctx, playerId, '__bonus', state.day))) {
     let bonusText = '';
     if (bonus > 0) {
       try {
@@ -448,6 +500,17 @@ export async function trackProgress(ctx, playerId, type, amount, matches = () =>
     await pm(ctx, playerId, `All daily quests done!${bonusText} New quests after the daily reset.`);
   }
   return true;
+}
+
+/** claimPayout, but a failed or unclear claim pays nothing (logged), so it is never paid twice. */
+async function claimOrLog(ctx, playerId, slot, day) {
+  try {
+    if (await claimPayout(ctx, playerId, slot, day)) return true;
+    console.log(`daily-quests: ${slot} on ${day} was already paid to ${playerId}`);
+  } catch (err) {
+    console.error(`daily-quests: could not claim payout ${slot} for ${playerId}, not paying: ${err}`);
+  }
+  return false;
 }
 
 /** Text lines for the `quests` command and the reset announcement. */

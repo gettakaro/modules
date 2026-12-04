@@ -23,7 +23,6 @@ async function main() {
   const state = record.state;
   const index = Math.floor(Number(data.arguments.number)) - 1;
   if (!(index >= 0 && index < state.quests.length)) {
-    if (record.fresh) await saveState(ctx, playerId, record);
     throw new TakaroUserError(
       `Pick a quest number from 1 to ${state.quests.length}. See ${prefix}quests, then ${prefix}questreroll <number>.`,
     );

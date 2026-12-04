@@ -194,6 +194,97 @@ const tests = [
   }),
 
   createModuleTest({
+    name: 'a quest another handler already paid today is not paid again (stale state race)',
+    module: MODULE,
+    now: NOW,
+    currency: 0,
+    userConfig: { quests: [KILL, PLAY] },
+    setup: function () {
+      // A racing handler worked from an older copy: it paid the kill quest, then its save was overwritten.
+      seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
+      this.variables.insert({
+        key: 'dq_paid:kill-zombies',
+        value: TODAY,
+        gameServerId: this.gameServerId,
+        moduleId: this.moduleId,
+        playerId: this.pog.playerId,
+      });
+    },
+    test: async function () {
+      const result = await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(stateOf(this, this.pog.playerId).quests[0].done).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
+      expect(this.pms().some((m: string) => m.startsWith('Quest complete'))).to.be.false;
+    },
+  }),
+
+  createModuleTest({
+    name: "yesterday's payout gate is replaced, so the quest pays again on a new day",
+    module: MODULE,
+    now: NOW,
+    currency: 0,
+    userConfig: { quests: [KILL, PLAY] },
+    setup: function () {
+      seed.call(this, { quests: [active(KILL, 3), active(PLAY)] });
+      this.variables.insert({
+        key: 'dq_paid:kill-zombies',
+        value: '2026-11-04',
+        gameServerId: this.gameServerId,
+        moduleId: this.moduleId,
+        playerId: this.pog.playerId,
+      });
+    },
+    test: async function () {
+      await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(100);
+      const gates = this.variables.all.filter((r) => r.key === 'dq_paid:kill-zombies');
+      expect(gates.map((r) => r.value)).to.deep.equal([TODAY]);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a hook that loses the new-day race adds its progress to the stored quests',
+    module: MODULE,
+    now: NOW,
+    random: 0,
+    currency: 0,
+    userConfig: { questsPerDay: 1, quests: [KILL, PLAY] },
+    setup: function () {
+      const t = this;
+      this.client.stubs.variable.variableControllerCreate?.onFirstCall().callsFake(async () => {
+        seed.call(t, { quests: [active(KILL, 1)] });
+        throw Object.assign(new Error('Request failed with status code 409'), { status: 409 });
+      });
+    },
+    test: async function () {
+      const result = await this.runHook('on-entity-killed', { eventData: { entity: 'zombieArlene' } });
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      const rows = this.variables.all.filter((r) => r.key === STATE_KEY && r.playerId === this.pog.playerId);
+      expect(rows).to.have.length(1);
+      expect(stateOf(this, this.pog.playerId).quests[0].progress).to.equal(2);
+      expect(this.pms()).to.not.include('New daily quests are ready! Type /quests to see them.');
+    },
+  }),
+
+  createModuleTest({
+    name: 'a new day that cannot be saved (not a conflict) fails the command',
+    module: MODULE,
+    now: NOW,
+    userConfig: { quests: [KILL] },
+    setup: function () {
+      this.client.stubs.variable.variableControllerCreate?.onFirstCall().rejects(
+        Object.assign(new Error('Request failed with status code 400'), { status: 400 }),
+      );
+    },
+    test: async function () {
+      const result = await this.runCommand('quests');
+      expect(result.success).to.be.false;
+      expect(this.variables.all.filter((r) => r.key === STATE_KEY)).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
     name: 'all-quests bonus is paid once',
     module: MODULE,
     now: NOW,
