@@ -687,6 +687,25 @@
       ]
     },
     {
+      "name": "role-perks",
+      "description": "Tiered supporter/VIP perks for any game, set by the ROLE_PERKS_TIER permission count (1 = VIP, 2 = VIP+). Per tier: a periodic kit of currency and items (claim with perkkit, once per period), console commands on join (e.g. 7D2D buffs), a welcome line and an optional join announcement. perks shows your tier and when your next kit is ready.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "c5ecaf160a8d5416aeec838e8a8f5bbb6271a0c2e8c1c194d2cab1d03c33cf00",
+          "requiredCapabilities": [
+            "chat.send",
+            "console.execute",
+            "items.give"
+          ]
+        }
+      ]
+    },
+    {
       "name": "secret-santa",
       "description": "Yearly Secret Santa: players sign up with santa join (default until Dec 15), names are drawn at random (no self-draw, odd counts work), every Santa sends an anonymous currency gift with santa gift <amount> [note] by Dec 24, and on Dec 25 the gifts are paid out and the Santas revealed. PM reminders, daily sign-up broadcast, admin status/draw/reveal/reset. Dates configurable.",
       "latestVersion": "1.0.0",
