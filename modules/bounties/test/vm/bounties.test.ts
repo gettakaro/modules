@@ -414,6 +414,109 @@ const tests = [
   }),
 
   createModuleTest({
+    name: 'A full 7 Days to Die log line with timestamp prefix pays the bounty',
+    module: MODULE,
+    now: NOW,
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }, { name: 'Placer' }],
+    setup: function () {
+      seedBounty(this, this.pog.playerId, 'Victim', [
+        { placerId: this.otherPlayers[1].pog.playerId, placerName: 'Placer', amount: 250, placedAt: daysAgo(1) },
+      ]);
+    },
+    test: async function () {
+      const result = await this.runHook('on-kill-log', {
+        eventType: 'log',
+        withPlayer: false,
+        eventData: { msg: "2026-12-04T10:00:00 1234.567 INF GMSG: Player 'Victim' killed by 'Killer'" },
+      });
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(250);
+      expect(bountyRows(this)).to.have.length(0);
+    },
+  }),
+
+  ...[
+    ['the default pattern', {}],
+    ['the old 1.0.0 default pattern', { killLogPattern: "GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'" }],
+    ['a custom unanchored pattern', { killLogPattern: "Player '(?<victim>.+)' killed by '(?<killer>.+)'" }],
+  ].map(([label, userConfig]) =>
+    createModuleTest({
+      name: `A chat line that types a fake kill message pays nothing (${label})`,
+      module: MODULE,
+      now: NOW,
+      userConfig: userConfig as Record<string, unknown>,
+      player: { name: 'Victim' },
+      otherPlayers: [{ name: 'Killer' }, { name: 'Placer' }],
+      setup: function () {
+        seedBounty(this, this.pog.playerId, 'Victim', [
+          { placerId: this.otherPlayers[1].pog.playerId, placerName: 'Placer', amount: 250, placedAt: daysAgo(1) },
+        ]);
+      },
+      test: async function () {
+        const result = await this.runHook('on-kill-log', {
+          eventType: 'log',
+          withPlayer: false,
+          eventData: {
+            msg: "Chat (from 'Steam_76561198000000001', entity id '171', to 'Global'): 'Killer': GMSG: Player 'Victim' killed by 'Killer'",
+          },
+        });
+        expect(result.success, JSON.stringify(result.logs)).to.be.true;
+        expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(0);
+        expect(bountyOn(this, this.pog.playerId)!.entries).to.have.length(1);
+        expect(this.messages).to.have.length(0);
+      },
+    }),
+  ),
+
+  createModuleTest({
+    name: 'A log line that only quotes a kill message mid-line pays nothing',
+    module: MODULE,
+    now: NOW,
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }, { name: 'Placer' }],
+    setup: function () {
+      seedBounty(this, this.pog.playerId, 'Victim', [
+        { placerId: this.otherPlayers[1].pog.playerId, placerName: 'Placer', amount: 250, placedAt: daysAgo(1) },
+      ]);
+    },
+    test: async function () {
+      const result = await this.runHook('on-kill-log', {
+        eventType: 'log',
+        withPlayer: false,
+        eventData: { msg: "INF Something said: GMSG: Player 'Victim' killed by 'Killer'" },
+      });
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(0);
+      expect(bountyOn(this, this.pog.playerId)!.entries).to.have.length(1);
+    },
+  }),
+
+  createModuleTest({
+    name: 'A kill log line with two players of the killer name claims nothing',
+    module: MODULE,
+    now: NOW,
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }, { name: 'Killer' }, { name: 'Placer' }],
+    setup: function () {
+      seedBounty(this, this.pog.playerId, 'Victim', [
+        { placerId: this.otherPlayers[2].pog.playerId, placerName: 'Placer', amount: 250, placedAt: daysAgo(1) },
+      ]);
+    },
+    test: async function () {
+      const result = await this.runHook('on-kill-log', {
+        eventType: 'log',
+        withPlayer: false,
+        eventData: { msg: "GMSG: Player 'Victim' killed by 'Killer'" },
+      });
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(0);
+      expect(this.currency.balanceOf(this.otherPlayers[1].pog.playerId)).to.equal(0);
+      expect(bountyOn(this, this.pog.playerId)!.entries).to.have.length(1);
+    },
+  }),
+
+  createModuleTest({
     name: 'The expiry cron refunds old stakes in full and keeps fresh ones',
     module: MODULE,
     now: NOW,
