@@ -1,0 +1,261 @@
+{
+  "name": "text-royale",
+  "author": "Takaro",
+  "description": "A Hunger Games style text battle in chat. A player opens a lobby with royale, others join with royalejoin and pay the entry fee (can be free). When the lobby closes (default after 3 minutes) the fight starts: every minute 1 to 3 short, fun event lines knock players out (\"Alice tripped over a cactus\", \"Bob outsmarted Carol\"), with a rare revive, until one is left. The last one standing wins the pot minus a house cut (default 10%). Spectators can bet on a fighter with royalebet <player> <amount>; winning bets split the betting pool. Too few players (default 3) refunds everybody. Event texts, fee, timings, cut and bet limits are configurable. Money-safe: one lock per round, every payout and refund is paid exactly once, rounding never creates money. Works on every game.",
+  "summary": "Hunger Games style chat battle: royale opens a lobby, royalejoin pays the fee and joins, then fun event lines knock players out each minute until one wins the pot (minus a house cut). Spectator bets with royalebet. Full refund when too few join.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "entryFee": {
+        "type": "integer",
+        "title": "Entry fee",
+        "default": 50,
+        "minimum": 0,
+        "description": "Currency each fighter pays to join. 0 = free to play (the winner then only gets the winner bonus)."
+      },
+      "lobbyMinutes": {
+        "type": "integer",
+        "title": "Lobby time (minutes)",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 60,
+        "description": "How long the lobby stays open for joins and bets before the fight starts."
+      },
+      "minPlayers": {
+        "type": "integer",
+        "title": "Minimum fighters",
+        "default": 3,
+        "minimum": 2,
+        "maximum": 1000,
+        "description": "Fewer fighters than this when the lobby closes cancels the round and refunds everybody."
+      },
+      "maxPlayers": {
+        "type": "integer",
+        "title": "Maximum fighters",
+        "default": 50,
+        "minimum": 0,
+        "maximum": 1000,
+        "description": "Most fighters in one round. 0 = no limit."
+      },
+      "houseCutPercent": {
+        "type": "integer",
+        "title": "House cut (%)",
+        "default": 10,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "Percent of the entry pot and of the betting pool the server keeps. Always rounded in favour of the house."
+      },
+      "winnerBonus": {
+        "type": "integer",
+        "title": "Winner bonus",
+        "default": 0,
+        "minimum": 0,
+        "description": "Extra currency the server adds to the prize. Useful for free rounds."
+      },
+      "cooldownMinutes": {
+        "type": "integer",
+        "title": "Cooldown between rounds (minutes)",
+        "default": 10,
+        "minimum": 0,
+        "maximum": 1440,
+        "description": "Minutes after a round ends before players can open a new one. Admins skip it."
+      },
+      "maxEventsPerTick": {
+        "type": "integer",
+        "title": "Max event lines per minute",
+        "default": 3,
+        "minimum": 1,
+        "maximum": 5,
+        "description": "Each minute the fight prints 1 to this many event lines. Keeps chat from flooding."
+      },
+      "reviveChancePercent": {
+        "type": "integer",
+        "title": "Revive chance (%)",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "Chance per event that a knocked-out fighter comes back. 0 = no revives."
+      },
+      "maxRevivesPerRound": {
+        "type": "integer",
+        "title": "Max revives per round",
+        "default": 1,
+        "minimum": 0,
+        "maximum": 10,
+        "description": "Most revives in one round."
+      },
+      "betsEnabled": {
+        "type": "boolean",
+        "title": "Spectator bets",
+        "default": true,
+        "description": "Let players who do not fight bet on a fighter while the lobby is open."
+      },
+      "minBet": {
+        "type": "integer",
+        "title": "Minimum bet",
+        "default": 10,
+        "minimum": 1,
+        "description": "Smallest bet."
+      },
+      "maxBet": {
+        "type": "integer",
+        "title": "Maximum bet",
+        "default": 1000,
+        "minimum": 0,
+        "description": "Largest bet. 0 = no maximum."
+      },
+      "soloEvents": {
+        "type": "array",
+        "title": "Knock-out lines",
+        "description": "A fighter is knocked out on their own. Use {player}. Empty list = built-in lines.",
+        "items": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "default": [
+          "{player} tripped over a cactus and is out.",
+          "{player} followed a treasure map straight off a cliff. Out!",
+          "{player} stopped to tie their shoelaces and got left behind. Out.",
+          "{player} ate the mystery berries. Bad idea. Out.",
+          "{player} tried to pet a very angry goose and fled the arena.",
+          "{player} fell asleep on watch duty. Out.",
+          "{player} sneezed while hiding and was spotted. Out!",
+          "{player} challenged the weather to a duel and lost.",
+          "{player} built a fort out of cardboard. Then it rained. Out.",
+          "{player} forgot which way was north and walked off the map.",
+          "{player} tried to tame a bear with a sandwich. The bear kept the sandwich. Out.",
+          "{player} stepped on a rake. Classic. Out.",
+          "{player} went back for their favorite hat and never returned.",
+          "{player} opened a loot crate full of angry bees. Out."
+        ],
+        "maxItems": 100
+      },
+      "duelEvents": {
+        "type": "array",
+        "title": "Duel lines",
+        "description": "One fighter knocks out another. Use {winner} and {loser}. Empty list = built-in lines.",
+        "items": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "default": [
+          "{winner} outsmarted {loser}. {loser} is out.",
+          "{winner} beat {loser} in a staring contest. {loser} is out.",
+          "{winner} tricked {loser} into opening a box of bees.",
+          "{winner} grabbed the last can of beans before {loser} could. {loser} is out.",
+          "{winner} beat {loser} to the safe zone by one step.",
+          "{winner} pushed {loser} into a very cold lake.",
+          "{winner} beat {loser} at rock paper scissors. {loser} is out.",
+          "{loser} trusted {winner}. That was a mistake.",
+          "{winner} ambushed {loser} from a bush with a pillow.",
+          "{winner} sold {loser} a fake map. {loser} is out.",
+          "{winner} out-danced {loser}. {loser} leaves in shame.",
+          "{winner} and {loser} fought over a backpack. {winner} kept it, {loser} is out."
+        ],
+        "maxItems": 100
+      },
+      "reviveEvents": {
+        "type": "array",
+        "title": "Revive lines",
+        "description": "A knocked-out fighter comes back. Use {player}. Empty list = built-in lines.",
+        "items": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "default": [
+          "{player} crawled back out of the bushes. They are back in!",
+          "{player} found a second wind and rejoins the fight!",
+          "{player} bribed the referee and is back in the game.",
+          "Plot twist: {player} was only pretending. They are back!"
+        ],
+        "maxItems": 100
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "permissions": [
+    {
+      "permission": "ROYALE_PLAY",
+      "friendlyName": "Play Text Royale",
+      "description": "Join a Text Royale and bet on fighters.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "ROYALE_HOST",
+      "friendlyName": "Open a Text Royale",
+      "description": "Open a new Text Royale lobby (the opener joins as the first fighter).",
+      "canHaveCount": false
+    },
+    {
+      "permission": "ROYALE_MANAGE",
+      "friendlyName": "Manage Text Royale",
+      "description": "Start a lobby early, cancel a round with full refunds, and skip the cooldown.",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "royale": {
+      "trigger": "royale",
+      "description": "Open a Text Royale lobby, or see the current round. Admins: royale start, royale cancel.",
+      "helpText": "royale = open a lobby (or see the current one). royale status = current round. Admins (ROYALE_MANAGE): royale start = close the lobby now, royale cancel = cancel and refund.",
+      "function": "src/commands/royale/index.js",
+      "arguments": [
+        {
+          "name": "action",
+          "type": "string",
+          "helpText": "Empty to open or see the round, or status, start, cancel.",
+          "position": 0,
+          "defaultValue": "-"
+        }
+      ]
+    },
+    "royalejoin": {
+      "trigger": "royalejoin",
+      "description": "Join the open Text Royale lobby and pay the entry fee.",
+      "helpText": "royalejoin = join the open lobby. The fee is refunded if too few players join.",
+      "function": "src/commands/royalejoin/index.js",
+      "arguments": []
+    },
+    "royalebet": {
+      "trigger": "royalebet",
+      "description": "Bet on a fighter while the lobby is open (not for fighters).",
+      "helpText": "royalebet <player> <amount> = bet on a fighter. Winning bets split the betting pool minus the house cut. Nobody backed the winner = all bets refunded.",
+      "function": "src/commands/royalebet/index.js",
+      "arguments": [
+        {
+          "name": "player",
+          "type": "string",
+          "helpText": "Fighter name (full name or its start).",
+          "position": 0,
+          "defaultValue": "-"
+        },
+        {
+          "name": "amount",
+          "type": "string",
+          "helpText": "How much to bet.",
+          "position": 1,
+          "defaultValue": "-"
+        }
+      ]
+    }
+  },
+  "hooks": {},
+  "cronJobs": {
+    "royale-tick": {
+      "temporalValue": "* * * * *",
+      "description": "Every minute: close the lobby when its time is up, play 1 to 3 event lines, pay the winner and bets, or refund a cancelled round.",
+      "function": "src/cronjobs/royale-tick/index.js"
+    }
+  },
+  "functions": {
+    "royale-helpers": {
+      "function": "src/functions/royale-helpers.js"
+    }
+  }
+}
