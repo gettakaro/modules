@@ -903,6 +903,23 @@
       ]
     },
     {
+      "name": "text-royale",
+      "description": "Hunger Games style chat battle: royale opens a lobby, royalejoin pays the fee and joins, then fun event lines knock players out each minute until one wins the pot (minus a house cut). Spectator bets with royalebet. Full refund when too few join.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "dace90bfec40922c1438c1646e8e2f40a1e966bdd4019d189b7840212e5437e5",
+          "requiredCapabilities": [
+            "chat.send"
+          ]
+        }
+      ]
+    },
+    {
       "name": "timedShutdown",
       "description": "Automatically shut down the server at a specific time.",
       "latestVersion": "1.0.0",
