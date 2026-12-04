@@ -13,6 +13,7 @@ import {
   saveDuel,
   holdStake,
   settleDuel,
+  freshPog,
   pmTo,
   broadcast,
 } from './wager-helpers.js';
@@ -34,6 +35,33 @@ async function teleportToArena(duel, cfg) {
     }
   }
   return ok;
+}
+
+/** Saves the held flags. If that fails, settles right away from what this run knows was taken. */
+async function saveHeldOrRefund(duel, ctx, cfg) {
+  try {
+    await saveDuel(duel);
+    return true;
+  } catch (err) {
+    console.error(`wager-duels: could not save duel ${duel.id} after taking a stake: ${err?.message ?? err}`);
+    await settleDuel(duel, { refund: 'The wager duel could not be started. Please try again.' }, ctx, cfg);
+    return false;
+  }
+}
+
+/** A player who left while the duel was being set up missed the disconnect hook (not armed yet). */
+async function settleIfSomeoneLeft(duel, ctx, cfg) {
+  const [c, t] = await Promise.all([freshPog(duel.challengerId), freshPog(duel.targetId)]);
+  const cOn = Boolean(c && c.online);
+  const tOn = Boolean(t && t.online);
+  if (cOn && tOn) return false;
+  if (cfg.onDisconnect === 'forfeit' && cOn !== tOn) {
+    await settleDuel(duel, { winnerId: cOn ? duel.challengerId : duel.targetId, forfeit: true }, ctx, cfg);
+  } else {
+    const who = cOn ? duel.targetName : duel.challengerName;
+    await settleDuel(duel, { refund: `${who} left the server. The wager duel is cancelled.` }, ctx, cfg);
+  }
+  return true;
 }
 
 async function main() {
@@ -72,7 +100,13 @@ async function main() {
   duel.fightEndsAt = new Date(now + cfg.fightMinutes * 60000).toISOString();
   duel.armed = false;
   duel.held = { challenger: false, target: false };
-  await saveDuel(duel);
+  try {
+    await saveDuel(duel);
+  } catch (err) {
+    // Nothing taken yet; the tick drops the stuck pending record and frees the challenger.
+    await releaseGate(slot);
+    throw err;
+  }
   await releaseIncoming(pog.playerId);
 
   if (!(await holdStake(duel.challengerId, duel.stake))) {
@@ -80,7 +114,7 @@ async function main() {
     return;
   }
   duel.held.challenger = true;
-  await saveDuel(duel);
+  if (!(await saveHeldOrRefund(duel, ctx, cfg))) return;
 
   if (!(await holdStake(duel.targetId, duel.stake))) {
     await settleDuel(duel, { refund: `${duel.targetName} cannot cover the ${money(duel.stake, currency)} stake. The duel is off.` }, ctx, cfg);
@@ -88,7 +122,8 @@ async function main() {
   }
   duel.held.target = true;
   duel.armed = true; // from now on kills, disconnects and the timeout may settle it
-  await saveDuel(duel);
+  if (!(await saveHeldOrRefund(duel, ctx, cfg))) return;
+  if (await settleIfSomeoneLeft(duel, ctx, cfg)) return;
 
   const window = formatDuration(cfg.fightMinutes * 60000);
   const pot = money(duel.stake * 2, currency);

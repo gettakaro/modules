@@ -82,8 +82,8 @@
       "killLogPattern": {
         "type": "string",
         "title": "Kill log pattern",
-        "description": "For games that report PvP kills only in the server log. A JavaScript regular expression with the named groups 'victim' and 'killer'; only tried on log lines that contain 'killed by'. The default matches vanilla 7 Days to Die. Leave empty to turn the log source off.",
-        "default": "GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'"
+        "description": "For games that report PvP kills only in the server log. A JavaScript regular expression with the named groups 'victim' and 'killer'; only tried on log lines that contain 'killed by', never on chat lines. Anchor it (^...$) so text inside other lines cannot match. The default matches vanilla 7 Days to Die. Leave empty to turn the log source off.",
+        "default": "^(?:\\S+ \\S+ INF )?GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'$"
       }
     },
     "required": [],

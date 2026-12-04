@@ -13,8 +13,16 @@ export const USE_PERMISSION = 'WAGER_DUELS_USE';
 const MIN = 60000;
 const DUEL_GATE_TTL_MS = 2 * 24 * 60 * MIN;
 const STUCK_GRACE_MS = 10 * MIN;
+// A kill reported a little after fightEndsAt (hook queue delay) still counts; the timeout waits this long too.
+export const KILL_GRACE_MS = 30000;
+// Backstop only: closing a challenge releases the incoming gate. Long enough that a late tick cannot
+// let a second challenge in before the first one is closed.
+const INCOMING_MARGIN_MS = 10 * MIN;
 // Keeps the pot (2 x stake) far below Number.MAX_SAFE_INTEGER when maxStake is 0 (no limit).
 export const HARD_MAX_STAKE = 1000000000;
+
+// Anchored: a chat line that quotes a kill message must never match.
+export const DEFAULT_KILL_LOG_PATTERN = "^(?:\\S+ \\S+ INF )?GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'$";
 
 // ---- config + settings -----------------------------------------------------------------------
 
@@ -34,7 +42,7 @@ export function readConfig(mod) {
     onDisconnect: c.onDisconnect === 'forfeit' ? 'forfeit' : 'refund',
     announce: c.announce !== false,
     arena: parseArena(c.arenaSpot1, c.arenaSpot2),
-    killLogPattern: typeof c.killLogPattern === 'string' ? c.killLogPattern : "GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'",
+    killLogPattern: typeof c.killLogPattern === 'string' ? c.killLogPattern : DEFAULT_KILL_LOG_PATTERN,
   };
 }
 
@@ -229,7 +237,7 @@ export function slotTtlMs(cfg) {
   return (cfg.acceptMinutes + cfg.fightMinutes + 60) * MIN;
 }
 export const takeSlot = (playerId, cfg) => takeGate(SLOT_KEY, playerId, slotTtlMs(cfg));
-export const takeIncoming = (playerId, cfg) => takeGate(INCOMING_KEY, playerId, cfg.acceptMinutes * MIN + MIN);
+export const takeIncoming = (playerId, cfg) => takeGate(INCOMING_KEY, playerId, cfg.acceptMinutes * MIN + INCOMING_MARGIN_MS);
 export const takeCooldown = (playerId, cfg) => takeGate(COOLDOWN_KEY, playerId, cfg.cooldownMinutes * MIN);
 export const releaseIncoming = (playerId) => releasePlayerGate(INCOMING_KEY, playerId);
 export const releaseSlot = (playerId) => releasePlayerGate(SLOT_KEY, playerId);
@@ -273,13 +281,28 @@ async function payPlayer(playerId, amount, why) {
   return false;
 }
 
-/** Takes a stake. Returns false (nothing taken) when the player cannot pay. */
+async function balanceOf(playerId) {
+  const pog = await freshPog(playerId);
+  return pog && typeof pog.currency === 'number' ? pog.currency : null;
+}
+
+/**
+ * Takes a stake. Returns false only when nothing was taken. A failed call (timeout, 5xx) may still
+ * have taken the money, so the balance is read again: if it dropped by the stake, the stake counts as
+ * held and a refund returns it.
+ */
 export async function holdStake(playerId, amount) {
+  const before = await balanceOf(playerId);
   try {
     await takaro.playerOnGameserver.playerOnGameServerControllerDeductCurrency(data.gameServerId, playerId, { currency: amount });
     return true;
   } catch (err) {
     console.log(`wager-duels: could not hold ${amount} from ${playerId}: ${err?.message ?? err}`);
+    const after = await balanceOf(playerId);
+    if (before !== null && after !== null && before - after >= amount) {
+      console.error(`wager-duels: the deduct of ${amount} from ${playerId} failed but the money was taken; counting it as held`);
+      return true;
+    }
     return false;
   }
 }
@@ -339,6 +362,9 @@ export async function dropStuckPending(duel, now) {
 export async function settleDuel(duel, outcome, ctx, cfg) {
   if (!(await takeSettleGate(duel))) {
     console.log(`wager-duels: duel ${duel.id} was already settled`);
+    // Removes a record left behind when the settling delete failed, so no one can settle it again
+    // after the settle gate expires.
+    await deleteDuel(duel);
     return false;
   }
   await deleteDuel(duel);
@@ -391,19 +417,32 @@ export async function settleDuel(duel, outcome, ctx, cfg) {
   return true;
 }
 
-/** The armed duel between these two players, if any. */
-export async function findArmedDuelBetween(a, b) {
-  const duels = await listDuels();
-  return duels.find((d) => d.status === 'active' && d.armed && involves(d, a) && involves(d, b) && a !== b) || null;
-}
-
-/** Called by the kill hooks once victim and killer are known Takaro players. */
-export async function handleKill(victimId, killerId) {
-  if (!victimId || !killerId || victimId === killerId) return;
-  const duel = await findArmedDuelBetween(victimId, killerId);
+/**
+ * Called by the kill hooks. Victim and killer are lists of candidate player ids (a log line only has
+ * names, and names are not unique); the armed duel between one victim and one killer settles.
+ */
+export async function handleKill(victimIds, killerIds) {
+  const victims = (Array.isArray(victimIds) ? victimIds : [victimIds]).filter(Boolean);
+  const killers = (Array.isArray(killerIds) ? killerIds : [killerIds]).filter(Boolean);
+  if (victims.length === 0 || killers.length === 0) return;
+  const duels = (await listDuels()).filter((d) => d.status === 'active' && d.armed);
+  let duel = null;
+  let killerId = null;
+  for (const d of duels) {
+    for (const v of victims) {
+      if (!involves(d, v)) continue;
+      const k = killers.find((id) => id !== v && involves(d, id));
+      if (k) {
+        duel = d;
+        killerId = k;
+        break;
+      }
+    }
+    if (duel) break;
+  }
   if (!duel) return;
   const now = Date.now();
-  if (now > new Date(duel.fightEndsAt).getTime()) {
+  if (now > new Date(duel.fightEndsAt).getTime() + KILL_GRACE_MS) {
     console.log(`wager-duels: kill after the fight window of duel ${duel.id}, the timeout refunds it`);
     return;
   }

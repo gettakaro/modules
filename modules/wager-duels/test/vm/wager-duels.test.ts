@@ -24,8 +24,8 @@ function seed(t: ModuleTest, key: string, value: string, playerId?: string, expi
 }
 
 /** A duel from otherPlayers[0] (challenger "Chal") against the acting player ("Me"). */
-function seedDuel(t: ModuleTest, extra: Duel = {}) {
-  const c = t.otherPlayers[0].pog;
+function seedDuel(t: ModuleTest, extra: Duel = {}, challengerIndex = 0) {
+  const c = t.otherPlayers[challengerIndex].pog;
   const duel = {
     id: 'd1',
     status: 'pending',
@@ -499,7 +499,7 @@ const tests = [
     currency: 0,
     otherPlayers: [{ name: 'Chal', online: true, currency: 0 }],
     setup: function () {
-      seedDuel(this, { ...ARMED, fightEndsAt: iso(-1000) });
+      seedDuel(this, { ...ARMED, fightEndsAt: iso(-1 * MIN) });
     },
     test: async function () {
       const chal = this.otherPlayers[0].pog;
@@ -523,6 +523,11 @@ const tests = [
     test: async function () {
       await this.runHook('on-player-death', deathOf(this.pog.gameId, this.otherPlayers[0].pog.gameId));
       expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(0);
+      // The leftover record is removed, so the tick cannot refund it once the settle gate expires.
+      expect(duels(this)).to.have.length(0);
+      await this.runCronJob('wager-tick');
+      expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(0);
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
     },
   }),
 
@@ -533,7 +538,7 @@ const tests = [
     currency: 0,
     otherPlayers: [{ name: 'Chal', online: true, currency: 0 }],
     setup: function () {
-      seedDuel(this, { ...ARMED, fightEndsAt: iso(-1000) });
+      seedDuel(this, { ...ARMED, fightEndsAt: iso(-1 * MIN) });
     },
     test: async function () {
       const chal = this.otherPlayers[0].pog;
@@ -554,7 +559,7 @@ const tests = [
     currency: 0,
     otherPlayers: [{ name: 'Chal', online: true, currency: 0 }],
     setup: function () {
-      seedDuel(this, { status: 'active', armed: false, fightEndsAt: iso(-1000), held: { challenger: true, target: false } });
+      seedDuel(this, { status: 'active', armed: false, fightEndsAt: iso(-1 * MIN), held: { challenger: true, target: false } });
     },
     test: async function () {
       await this.runCronJob('wager-tick');
@@ -744,6 +749,207 @@ const tests = [
       // My own accept finds nothing: the challenge is for Foe.
       const a = await this.runCommand('accept-wager');
       expect(this.userError(a)).to.equal('Nobody has challenged you to a wager duel right now.');
+    },
+  }),
+
+  // ---------------- review fixes ----------------
+  ...[
+    ['the default pattern', {}],
+    ['an old unanchored pattern', { killLogPattern: "GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'" }],
+  ].map(([what, userConfig]) =>
+    createModuleTest({
+      ...base,
+      name: `a kill message typed in chat never pays (${what})`,
+      currency: 0,
+      userConfig: userConfig as Record<string, unknown>,
+      otherPlayers: [{ name: 'Chal', online: true, currency: 0 }],
+      setup: function () {
+        seedDuel(this, ARMED);
+      },
+      test: async function () {
+        const chal = this.otherPlayers[0].pog;
+        const msg = `Chat (from 'Steam_1', entity id '171', to 'Global'): 'Chal': GMSG: Player 'Me' killed by 'Chal'`;
+        const r = await this.runHook('on-kill-log', { withPlayer: false, eventData: { msg } });
+        expect(r.success, JSON.stringify(r.logs)).to.be.true;
+        expect(this.currency.balanceOf(chal.playerId)).to.equal(0);
+        expect(duels(this)).to.have.length(1);
+      },
+    }),
+  ),
+
+  createModuleTest({
+    ...base,
+    name: 'the default pattern does not match a kill message inside another line',
+    currency: 0,
+    otherPlayers: [{ name: 'Chal', online: true, currency: 0 }],
+    setup: function () {
+      seedDuel(this, ARMED);
+    },
+    test: async function () {
+      const msg = `Some mod says: GMSG: Player 'Me' killed by 'Chal'`;
+      await this.runHook('on-kill-log', { withPlayer: false, eventData: { msg } });
+      expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(0);
+      expect(duels(this)).to.have.length(1);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'a full log line with timestamp and names with spaces and regex characters settles the duel',
+    currency: 0,
+    player: { name: 'Me (the) [best].*' },
+    otherPlayers: [{ name: "Big Chal $1 +?", online: true, currency: 0 }],
+    setup: function () {
+      seedDuel(this, ARMED);
+    },
+    test: async function () {
+      const chal = this.otherPlayers[0].pog;
+      const msg = `2026-12-04T12:00:00 1234.567 INF GMSG: Player 'Big Chal $1 +?' killed by 'Me (the) [best].*'`;
+      const r = await this.runHook('on-kill-log', { withPlayer: false, eventData: { msg } });
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(190);
+      expect(this.currency.balanceOf(chal.playerId)).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'a log kill finds the duelist even when another player has the same name',
+    currency: 0,
+    otherPlayers: [
+      { name: 'Chal', online: true, currency: 0 },
+      { name: 'Chal', online: true, currency: 0 },
+    ],
+    setup: function () {
+      seedDuel(this, ARMED, 1);
+    },
+    test: async function () {
+      const [other, duelist] = this.otherPlayers.map((o) => o.pog);
+      const r = await this.runHook('on-kill-log', { withPlayer: false, eventData: { msg: "GMSG: Player 'Me' killed by 'Chal'" } });
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      expect(this.currency.balanceOf(duelist.playerId)).to.equal(190);
+      expect(this.currency.balanceOf(other.playerId)).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'a kill a few seconds after the window (hook delay) still pays the killer',
+    currency: 0,
+    otherPlayers: [{ name: 'Chal', online: true, currency: 0 }],
+    setup: function () {
+      seedDuel(this, { ...ARMED, fightEndsAt: iso(-10000) });
+    },
+    test: async function () {
+      await this.runCronJob('wager-tick'); // inside the grace: no refund yet
+      expect(duels(this)).to.have.length(1);
+      await this.runHook('on-player-death', deathOf(this.pog.gameId, this.otherPlayers[0].pog.gameId));
+      expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(190);
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'a deduct that errors but took the money counts as held and is refunded',
+    currency: 40,
+    otherPlayers: [{ name: 'Chal', online: true, currency: 300 }],
+    setup: function () {
+      seedDuel(this);
+      // The first deduct commits (through the fake's own behaviour) and then fails like a timeout.
+      const deduct = this.client.stubs.playerOnGameserver.playerOnGameServerControllerDeductCurrency!;
+      deduct.onFirstCall().callsFake(async (...args: Parameters<typeof deduct>) => {
+        await deduct(...args);
+        throw new Error('socket hang up');
+      });
+    },
+    test: async function () {
+      const chal = this.otherPlayers[0].pog;
+      const r = await this.runCommand('accept-wager');
+      expect(r.success, JSON.stringify(r.logs)).to.be.true;
+      // The target (40) cannot pay; the challenger's "failed" deduct is refunded, not lost.
+      expect(this.currency.balanceOf(chal.playerId)).to.equal(300);
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(40);
+      expect(duels(this)).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'saving the duel after taking the challenger stake fails: the stake is refunded at once',
+    currency: 300,
+    otherPlayers: [{ name: 'Chal', online: true, currency: 300 }],
+    setup: function () {
+      seedDuel(this);
+      this.client.stubs.variable.variableControllerUpdate?.onSecondCall().rejects(new Error('db down'));
+    },
+    test: async function () {
+      const chal = this.otherPlayers[0].pog;
+      await this.runCommand('accept-wager');
+      expect(this.currency.balanceOf(chal.playerId)).to.equal(300);
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(300);
+      expect(duels(this)).to.have.length(0);
+      expect(gate(this, 'wager_slot', chal.playerId)).to.equal(undefined);
+      expect(gate(this, 'wager_slot', this.pog.playerId)).to.equal(undefined);
+      // Nothing left for the tick to refund a second time.
+      await this.runCronJob('wager-tick');
+      expect(this.currency.balanceOf(chal.playerId)).to.equal(300);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'saving the first accept step fails: nothing taken and my slot is released',
+    currency: 300,
+    otherPlayers: [{ name: 'Chal', online: true, currency: 300 }],
+    setup: function () {
+      seedDuel(this);
+      this.client.stubs.variable.variableControllerUpdate?.onFirstCall().rejects(new Error('db down'));
+    },
+    test: async function () {
+      const r = await this.runCommand('accept-wager');
+      expect(r.success).to.be.false;
+      expect(this.currency.balanceOf(this.pog.playerId)).to.equal(300);
+      expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(300);
+      expect(gate(this, 'wager_slot', this.pog.playerId)).to.equal(undefined);
+    },
+  }),
+
+  ...(['refund', 'forfeit'] as const).map((mode) =>
+    createModuleTest({
+      ...base,
+      name: `a challenger who left while the duel was being set up: ${mode}`,
+      currency: 300,
+      userConfig: { onDisconnect: mode, houseCutPercent: 0 },
+      otherPlayers: [{ name: 'Chal', online: false, currency: 300 }],
+      setup: function () {
+        seedDuel(this);
+      },
+      test: async function () {
+        const chal = this.otherPlayers[0].pog;
+        const r = await this.runCommand('accept-wager');
+        expect(r.success, JSON.stringify(r.logs)).to.be.true;
+        expect(duels(this)).to.have.length(0);
+        if (mode === 'refund') {
+          expect(this.currency.balanceOf(chal.playerId)).to.equal(300);
+          expect(this.currency.balanceOf(this.pog.playerId)).to.equal(300);
+        } else {
+          expect(this.currency.balanceOf(chal.playerId)).to.equal(200);
+          expect(this.currency.balanceOf(this.pog.playerId)).to.equal(400);
+        }
+      },
+    }),
+  ),
+
+  createModuleTest({
+    ...base,
+    name: 'a target without the permission cannot be challenged',
+    currency: 500,
+    otherPlayers: [{ name: 'Foe', online: true, permissions: [] }],
+    test: async function () {
+      const r = await this.runCommand('wager', { target: this.otherPlayers[0].pog, amount: 100 });
+      expect(this.userError(r)).to.equal('Foe cannot take part in wager duels.');
+      expect(this.variables.all).to.have.length(0);
     },
   }),
 ];

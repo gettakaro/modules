@@ -1,10 +1,11 @@
-import { data, TakaroUserError } from '@takaro/helpers';
+import { data, checkPermission, TakaroUserError } from '@takaro/helpers';
 import {
   readConfig,
   loadContext,
   requireUse,
   money,
   formatDuration,
+  USE_PERMISSION,
   freshPog,
   playerName,
   hasSlot,
@@ -40,6 +41,7 @@ async function main() {
     freshPog(pog.playerId),
   ]);
   if (!targetPog || !targetPog.online) throw new TakaroUserError(`${targetName} is not online.`);
+  if (!checkPermission(targetPog, USE_PERMISSION)) throw new TakaroUserError(`${targetName} cannot take part in wager duels.`);
   const have = (mine && mine.currency) || 0;
   if (have < stake) {
     throw new TakaroUserError(`You need ${money(stake, currency)} to make this wager. You have ${money(have, currency)}.`);
