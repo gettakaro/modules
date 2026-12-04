@@ -1,0 +1,532 @@
+{
+  "name": "chat-critters",
+  "author": "Takaro",
+  "description": "Chat Critters: collectible creatures pop up in chat, the first player to type their name catches them (Pokétwo / OwO style for game servers).\n\n- Every 5 minutes there is a chance (default 40%) that a wild critter appears, only when enough players are online and someone chatted recently. It runs away after a few minutes.\n- `catch <name>`: the first player with the right name gets it. Only one winner, even when two players type at the same moment. Wrong guesses cost nothing but have a short cooldown.\n- Rarities (Common to Legendary) with weights and sell values. 16 fun default critters.\n- Seasonal sets: extra critters between two dates each year, e.g. Winter Holidays (Dec 1-31: Snow Sprite, Gingerbread Gremlin...), Spooky Season, Sweethearts, Spring Bloom.\n- `critters`: your collection. `sellcritter <name>`: sell one for currency (needs the economy). `crittertop`: leaderboard by collection value or number of kinds.\n- Admins: `critterspawn [name]` spawns a critter now.\n\nPermissions: CHAT_CRITTERS_PLAY (players), CHAT_CRITTERS_SELL_BONUS (count = extra % on sells, max 100, for VIPs), CHAT_CRITTERS_ADMIN (staff). Works in every game: it only uses chat.",
+  "summary": "Collectible creatures pop up in chat; the first player to type catch <name> keeps it. Rarities with weights and sell values, seasonal sets (Christmas, Halloween...), collection view, selling for currency and a leaderboard. Spawns only when players are online and chat is active. Atomic catches and sells: one winner, no double sells.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {
+      "spawnChancePercent": {
+        "type": "number",
+        "title": "Spawn chance per check (%)",
+        "default": 40,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "The spawn check runs every 5 minutes. This is the chance that a critter appears at a check. 40 = about one critter every 12 minutes."
+      },
+      "despawnMinutes": {
+        "type": "number",
+        "title": "Critter stays for (minutes)",
+        "default": 4,
+        "minimum": 1,
+        "maximum": 60,
+        "description": "How long a wild critter can be caught before it runs away. Keep it below 5 so a new one can appear at the next check."
+      },
+      "minOnlinePlayers": {
+        "type": "number",
+        "title": "Minimum online players",
+        "default": 1,
+        "minimum": 1,
+        "description": "No critters appear while fewer players are online."
+      },
+      "requireRecentChat": {
+        "type": "boolean",
+        "title": "Only spawn when chat is active",
+        "default": true,
+        "description": "Only spawn when a player chatted in the last few minutes (see chat activity window). Stops critters from piling up in an empty chat."
+      },
+      "chatActivityMinutes": {
+        "type": "number",
+        "title": "Chat activity window (minutes)",
+        "default": 15,
+        "minimum": 1,
+        "description": "With 'Only spawn when chat is active' on: a player must have chatted within this many minutes."
+      },
+      "guessCooldownSeconds": {
+        "type": "number",
+        "title": "Wrong guess cooldown (seconds)",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 300,
+        "description": "After a wrong name a player must wait this long before guessing again. Stops spam guessing. 0 = no cooldown."
+      },
+      "utcOffsetHours": {
+        "type": "number",
+        "title": "Time zone offset from UTC (hours)",
+        "default": 0,
+        "minimum": -12,
+        "maximum": 14,
+        "description": "Used for the seasonal set dates. 1 = UTC+1."
+      },
+      "rarities": {
+        "type": "array",
+        "title": "Rarities",
+        "description": "Weight = how often this rarity appears compared to the others. Sell value = currency a player gets for selling one critter of this rarity (0 = cannot be sold).",
+        "default": [
+          {
+            "name": "Common",
+            "weight": 55,
+            "sellValue": 10
+          },
+          {
+            "name": "Uncommon",
+            "weight": 27,
+            "sellValue": 25
+          },
+          {
+            "name": "Rare",
+            "weight": 12,
+            "sellValue": 75
+          },
+          {
+            "name": "Epic",
+            "weight": 5,
+            "sellValue": 200
+          },
+          {
+            "name": "Legendary",
+            "weight": 1,
+            "sellValue": 1000
+          }
+        ],
+        "items": {
+          "type": "object",
+          "title": "Rarity",
+          "required": [
+            "name",
+            "weight",
+            "sellValue"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "minLength": 1,
+              "maxLength": 20
+            },
+            "weight": {
+              "type": "number",
+              "title": "Weight",
+              "minimum": 0
+            },
+            "sellValue": {
+              "type": "number",
+              "title": "Sell value",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          }
+        }
+      },
+      "critters": {
+        "type": "array",
+        "title": "Critters",
+        "description": "The critters that can appear all year.",
+        "default": [
+          {
+            "name": "Puddle Pup",
+            "rarity": "Common"
+          },
+          {
+            "name": "Dust Bunny",
+            "rarity": "Common"
+          },
+          {
+            "name": "Pebble Toad",
+            "rarity": "Common"
+          },
+          {
+            "name": "Sock Goblin",
+            "rarity": "Common"
+          },
+          {
+            "name": "Moss Mouse",
+            "rarity": "Common"
+          },
+          {
+            "name": "Biscuit Bat",
+            "rarity": "Uncommon"
+          },
+          {
+            "name": "Ember Fox",
+            "rarity": "Uncommon"
+          },
+          {
+            "name": "Cloud Kitten",
+            "rarity": "Uncommon"
+          },
+          {
+            "name": "Noodle Newt",
+            "rarity": "Uncommon"
+          },
+          {
+            "name": "Thunder Snail",
+            "rarity": "Rare"
+          },
+          {
+            "name": "Moon Moth",
+            "rarity": "Rare"
+          },
+          {
+            "name": "Glitter Slug",
+            "rarity": "Rare"
+          },
+          {
+            "name": "Crystal Owl",
+            "rarity": "Epic"
+          },
+          {
+            "name": "Bubble Kraken",
+            "rarity": "Epic"
+          },
+          {
+            "name": "Pixel Dragon",
+            "rarity": "Legendary"
+          },
+          {
+            "name": "Cosmic Capybara",
+            "rarity": "Legendary"
+          }
+        ],
+        "items": {
+          "type": "object",
+          "title": "Critter",
+          "required": [
+            "name",
+            "rarity"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "minLength": 1,
+              "maxLength": 40,
+              "description": "What players type to catch it. Case, spaces and punctuation do not matter when typing."
+            },
+            "rarity": {
+              "type": "string",
+              "title": "Rarity",
+              "minLength": 1,
+              "description": "Must match a rarity name from the rarity list."
+            }
+          }
+        }
+      },
+      "seasonalSets": {
+        "type": "array",
+        "title": "Seasonal sets",
+        "description": "Extra critters that are mixed in between two dates each year (MM-DD, ranges may wrap the new year, e.g. 12-20 to 01-05).",
+        "default": [
+          {
+            "name": "Winter Holidays",
+            "from": "12-01",
+            "to": "12-31",
+            "boostPercent": 40,
+            "critters": [
+              {
+                "name": "Snow Sprite",
+                "rarity": "Common"
+              },
+              {
+                "name": "Gingerbread Gremlin",
+                "rarity": "Uncommon"
+              },
+              {
+                "name": "Tinsel Tanuki",
+                "rarity": "Rare"
+              },
+              {
+                "name": "Frost Yeti",
+                "rarity": "Epic"
+              },
+              {
+                "name": "Aurora Reindeer",
+                "rarity": "Legendary"
+              }
+            ]
+          },
+          {
+            "name": "Spooky Season",
+            "from": "10-20",
+            "to": "11-02",
+            "boostPercent": 40,
+            "critters": [
+              {
+                "name": "Pumpkin Imp",
+                "rarity": "Common"
+              },
+              {
+                "name": "Candy Wraith",
+                "rarity": "Uncommon"
+              },
+              {
+                "name": "Bone Bunny",
+                "rarity": "Rare"
+              },
+              {
+                "name": "Midnight Cat",
+                "rarity": "Epic"
+              },
+              {
+                "name": "Phantom Pumpkin King",
+                "rarity": "Legendary"
+              }
+            ]
+          },
+          {
+            "name": "Sweethearts",
+            "from": "02-10",
+            "to": "02-16",
+            "boostPercent": 30,
+            "critters": [
+              {
+                "name": "Love Bug",
+                "rarity": "Common"
+              },
+              {
+                "name": "Cupid Crab",
+                "rarity": "Uncommon"
+              },
+              {
+                "name": "Rose Hedgehog",
+                "rarity": "Rare"
+              }
+            ]
+          },
+          {
+            "name": "Spring Bloom",
+            "from": "04-01",
+            "to": "04-20",
+            "boostPercent": 30,
+            "critters": [
+              {
+                "name": "Egg Hopper",
+                "rarity": "Common"
+              },
+              {
+                "name": "Tulip Toad",
+                "rarity": "Uncommon"
+              },
+              {
+                "name": "Chocolate Chick",
+                "rarity": "Rare"
+              }
+            ]
+          }
+        ],
+        "items": {
+          "type": "object",
+          "title": "Seasonal set",
+          "required": [
+            "name",
+            "from",
+            "to",
+            "critters"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "minLength": 1
+            },
+            "from": {
+              "type": "string",
+              "title": "From (MM-DD)",
+              "pattern": "^\\d{1,2}-\\d{1,2}$"
+            },
+            "to": {
+              "type": "string",
+              "title": "To (MM-DD)",
+              "pattern": "^\\d{1,2}-\\d{1,2}$"
+            },
+            "boostPercent": {
+              "type": "number",
+              "title": "Seasonal share (%)",
+              "default": 30,
+              "minimum": 0,
+              "maximum": 100,
+              "description": "While active, this share of spawns comes only from the seasonal critters. The rest of the time they are mixed in with the normal critters."
+            },
+            "critters": {
+              "type": "array",
+              "title": "Critters",
+              "default": [],
+              "items": {
+                "type": "object",
+                "title": "Critter",
+                "required": [
+                  "name",
+                  "rarity"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "title": "Name",
+                    "minLength": 1,
+                    "maxLength": 40,
+                    "description": "What players type to catch it. Case, spaces and punctuation do not matter when typing."
+                  },
+                  "rarity": {
+                    "type": "string",
+                    "title": "Rarity",
+                    "minLength": 1,
+                    "description": "Must match a rarity name from the rarity list."
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "leaderboardMode": {
+        "type": "string",
+        "title": "Leaderboard ranks by",
+        "enum": [
+          "value",
+          "unique"
+        ],
+        "default": "value",
+        "description": "value = total sell value of the collection. unique = number of different critters."
+      },
+      "leaderboardSize": {
+        "type": "number",
+        "title": "Leaderboard size",
+        "default": 5,
+        "minimum": 1,
+        "maximum": 20,
+        "description": "How many players crittertop shows."
+      },
+      "entriesPerLine": {
+        "type": "number",
+        "title": "Critters per chat line",
+        "default": 4,
+        "minimum": 1,
+        "maximum": 10,
+        "description": "How many critters the critters command shows per chat line."
+      },
+      "spawnMessage": {
+        "type": "string",
+        "title": "Spawn announcement",
+        "default": "A wild {critter} ({rarity}) appeared! Type {prefix}catch {critter} to catch it.",
+        "description": "Placeholders: {critter}, {rarity}, {prefix}, {minutes}."
+      },
+      "caughtMessage": {
+        "type": "string",
+        "title": "Caught announcement",
+        "default": "{player} caught the wild {critter} ({rarity})!",
+        "description": "Placeholders: {player}, {critter}, {rarity}."
+      },
+      "fledMessage": {
+        "type": "string",
+        "title": "Ran away announcement",
+        "default": "The wild {critter} got bored and ran away.",
+        "description": "Sent at the next check when nobody caught the critter. Placeholders: {critter}, {rarity}. Empty = no message."
+      }
+    }
+  },
+  "permissions": [
+    {
+      "permission": "CHAT_CRITTERS_PLAY",
+      "friendlyName": "Chat Critters: play",
+      "description": "Catch critters, see your collection and the leaderboard, and sell critters.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "CHAT_CRITTERS_SELL_BONUS",
+      "friendlyName": "Chat Critters: sell bonus",
+      "description": "Extra currency when selling critters. Count = bonus percent (max 100), e.g. 20 = +20%.",
+      "canHaveCount": true
+    },
+    {
+      "permission": "CHAT_CRITTERS_ADMIN",
+      "friendlyName": "Chat Critters: admin",
+      "description": "Spawn a critter on demand with critterspawn.",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "catch": {
+      "trigger": "catch",
+      "description": "Catch the wild critter by typing its name.",
+      "helpText": "When a wild critter appears, type catch followed by its full name. The first right answer wins.",
+      "function": "src/commands/catch/index.js",
+      "arguments": [
+        {
+          "name": "name",
+          "type": "string",
+          "helpText": "The critter's name",
+          "position": 0
+        }
+      ]
+    },
+    "critters": {
+      "trigger": "critters",
+      "description": "Show your critter collection.",
+      "helpText": "Shows how many of each critter you have and what they are worth.",
+      "function": "src/commands/critters/index.js",
+      "arguments": []
+    },
+    "sellcritter": {
+      "trigger": "sellcritter",
+      "description": "Sell one critter for currency.",
+      "helpText": "Sells one critter by name for its rarity's sell value. Needs the economy.",
+      "function": "src/commands/sellcritter/index.js",
+      "arguments": [
+        {
+          "name": "name",
+          "type": "string",
+          "helpText": "The critter's name",
+          "position": 0
+        }
+      ]
+    },
+    "crittertop": {
+      "trigger": "crittertop",
+      "description": "Critter collector leaderboard.",
+      "helpText": "Shows the top critter collectors.",
+      "function": "src/commands/crittertop/index.js",
+      "arguments": []
+    },
+    "critterspawn": {
+      "trigger": "critterspawn",
+      "description": "Admin: spawn a wild critter now.",
+      "helpText": "Spawns a random critter now, or the named one (any critter from the config, also out of season). Admin only.",
+      "function": "src/commands/critterspawn/index.js",
+      "arguments": [
+        {
+          "name": "name",
+          "type": "string",
+          "helpText": "Critter name, or random (default)",
+          "position": 0,
+          "defaultValue": "random"
+        }
+      ]
+    }
+  },
+  "hooks": {
+    "on-chat": {
+      "eventType": "chat-message",
+      "description": "Remembers when players last chatted, so critters only appear in an active chat.",
+      "function": "src/hooks/on-chat/index.js"
+    }
+  },
+  "cronJobs": {
+    "spawnTick": {
+      "temporalValue": "*/5 * * * *",
+      "description": "Every 5 minutes: lets an uncaught critter run away and maybe spawns a new one.",
+      "function": "src/cronjobs/spawn-tick/index.js"
+    }
+  },
+  "functions": {
+    "critter-helpers": {
+      "function": "src/functions/critter-helpers.js"
+    }
+  }
+}
