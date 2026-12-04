@@ -88,6 +88,32 @@ const tests = [
   }),
 
   createModuleTest({
+    name: 'quests command shows the quests a racing hook just created instead of failing',
+    module: MODULE,
+    now: NOW,
+    random: 0,
+    userConfig: { questsPerDay: 1, quests: [KILL, PLAY] },
+    setup: function () {
+      // The chat hook for the same chat line saves the player's day between our read and our create.
+      const t = this;
+      this.client.stubs.variable.variableControllerCreate?.onFirstCall().callsFake(async () => {
+        seed.call(t, { quests: [active(PLAY, 5)], lastTick: NOW.toISOString() });
+        throw Object.assign(new Error('Request failed with status code 409'), { status: 409 });
+      });
+    },
+    test: async function () {
+      const result = await this.runCommand('quests');
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      const rows = this.variables.all.filter((r) => r.key === STATE_KEY && r.playerId === this.pog.playerId);
+      expect(rows).to.have.length(1);
+      expect(stateOf(this, this.pog.playerId).quests.map((q: { id: string }) => q.id)).to.deep.equal(['play-30']);
+      const pms = this.pms();
+      expect(pms[0]).to.equal('Daily quests (0/1 done, reset in 14h 0m):');
+      expect(pms[1]).to.contain('1. Play 30 minutes - 5/30');
+    },
+  }),
+
+  createModuleTest({
     name: 'quests command with an empty pool says so',
     module: MODULE,
     now: NOW,

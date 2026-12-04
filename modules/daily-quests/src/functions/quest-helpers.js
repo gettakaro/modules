@@ -241,7 +241,7 @@ export async function rerollsPerDayFor(ctx, playerId) {
 
 /**
  * Loads the player's state and hands out today's quests when the stored day is stale.
- * Returns the record plus `fresh` (true when quests were just assigned). The caller saves.
+ * Returns the record plus `fresh` (true when quests were just assigned). A new day is saved here.
  */
 export async function ensureToday(ctx, playerId) {
   const record = await loadState(ctx, playerId);
@@ -262,7 +262,26 @@ export async function ensureToday(ctx, playerId) {
     ignoreCredits: [],
   };
   record.fresh = true;
+  // Save the new day at once. Several handlers can start the same player's day together (a chat line
+  // fires the chat hook and the command); the variable key is unique, so only one create wins and the
+  // others get a 409. The losers reload the winner's quests instead of failing.
+  try {
+    await saveState(ctx, playerId, record);
+  } catch (err) {
+    if (httpStatus(err) !== 409 || record.variableId) throw err;
+    const winner = await loadState(ctx, playerId);
+    if (!winner.state || winner.state.day !== today) throw err;
+    winner.fresh = false;
+    return winner;
+  }
   return record;
+}
+
+function httpStatus(err) {
+  const status = err && (err.status ?? (err.response && err.response.status));
+  if (status) return Number(status);
+  const match = /status code (\d{3})/.exec(String(err && err.message));
+  return match ? Number(match[1]) : null;
 }
 
 // ---------- texts ----------
