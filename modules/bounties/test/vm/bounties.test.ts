@@ -493,7 +493,7 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'A kill log line with two players of the killer name claims nothing',
+    name: 'A kill log line with two online players of the killer name claims nothing',
     module: MODULE,
     now: NOW,
     player: { name: 'Victim' },
@@ -512,6 +512,55 @@ const tests = [
       expect(result.success, JSON.stringify(result.logs)).to.be.true;
       expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(0);
       expect(this.currency.balanceOf(this.otherPlayers[1].pog.playerId)).to.equal(0);
+      expect(bountyOn(this, this.pog.playerId)!.entries).to.have.length(1);
+    },
+  }),
+
+  ...[
+    ['an offline player shares the victim name', [{ name: 'Killer' }, { name: 'Placer' }, { name: 'Victim', online: false }], "GMSG: Player 'Victim' killed by 'Killer'"],
+    ['the victim name contains the chat marker', [{ name: 'Killer' }, { name: 'Placer' }], "GMSG: Player 'Chat (from 'x' killed by 'Killer'", "Chat (from 'x"],
+    ['the log line ends in a CR and a space', [{ name: 'Killer' }, { name: 'Placer' }], "GMSG: Player 'Victim' killed by 'Killer'\r "],
+  ].map(([label, otherPlayers, msg, victimName]) =>
+    createModuleTest({
+      name: `A real kill log line still pays when ${label}`,
+      module: MODULE,
+      now: NOW,
+      player: { name: (victimName as string | undefined) ?? 'Victim' },
+      otherPlayers: otherPlayers as { name: string; online?: boolean }[],
+      setup: function () {
+        seedBounty(this, this.pog.playerId, (victimName as string | undefined) ?? 'Victim', [
+          { placerId: this.otherPlayers[1].pog.playerId, placerName: 'Placer', amount: 250, placedAt: daysAgo(1) },
+        ]);
+      },
+      test: async function () {
+        const result = await this.runHook('on-kill-log', { eventType: 'log', withPlayer: false, eventData: { msg: msg as string } });
+        expect(result.success, JSON.stringify(result.logs)).to.be.true;
+        expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(250);
+        expect(bountyRows(this)).to.have.length(0);
+      },
+    }),
+  ),
+
+  createModuleTest({
+    name: 'Installs with the old 1.0.0 default ignore a non-chat line that quotes a kill mid-line',
+    module: MODULE,
+    now: NOW,
+    userConfig: { killLogPattern: "GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'" },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }, { name: 'Placer' }],
+    setup: function () {
+      seedBounty(this, this.pog.playerId, 'Victim', [
+        { placerId: this.otherPlayers[1].pog.playerId, placerName: 'Placer', amount: 250, placedAt: daysAgo(1) },
+      ]);
+    },
+    test: async function () {
+      const result = await this.runHook('on-kill-log', {
+        eventType: 'log',
+        withPlayer: false,
+        eventData: { msg: "INF Something said: GMSG: Player 'Victim' killed by 'Killer'" },
+      });
+      expect(result.success, JSON.stringify(result.logs)).to.be.true;
+      expect(this.currency.balanceOf(this.otherPlayers[0].pog.playerId)).to.equal(0);
       expect(bountyOn(this, this.pog.playerId)!.entries).to.have.length(1);
     },
   }),
