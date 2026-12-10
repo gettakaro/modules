@@ -73,7 +73,7 @@ async function main() {
     const last = round ? null : await loadLast();
     const id = round?.id ?? last?.id;
     if (!id) throw new TakaroUserError('No bingo round has been played yet.');
-    const { lines, full } = await winnersOf(id);
+    const { lines, full } = await winnersOf(id, round ? (round.prizes ?? []).length : (last?.placesTotal ?? 0));
     const label = round?.active ? 'This round' : 'Last round';
     const places = lines.length ? lines.slice(0, 10).map((w) => `${w.place}. ${w.name}`).join(', ') : 'no full line yet';
     await pm(`${label}: ${places}.`);

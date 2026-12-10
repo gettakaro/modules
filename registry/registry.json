@@ -448,7 +448,7 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "5f2bc6c4f403614c3714b2917a02c076835dc540e19a0c0dc1353680e653454f",
+          "sha256": "b0040bdb8f05720ea1404589b4002cd3308b4b78f5d42ff1012de92b712b8f55",
           "requiredCapabilities": [
             "chat.send",
             "console.execute",

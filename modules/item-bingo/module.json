@@ -492,13 +492,13 @@
         "type": "boolean",
         "title": "Take the items",
         "default": false,
-        "description": "When on, bingo check takes the items from the inventory to mark a square (needs a remove command for this game, e.g. Minecraft). A square is only marked after the game confirms the removal."
+        "description": "When on, bingo check takes the items from the inventory to mark a square (needs a remove command for this game, e.g. Minecraft). A square is only marked after the game confirms the removal; games that send no answer text (Minecraft through Takaro) cannot confirm, so there the square is marked when the command runs without an error."
       },
       "removeSuccessPattern": {
         "type": "string",
         "title": "Remove success text",
         "default": "^Removed (\\d+)",
-        "description": "Regex (case-sensitive) the game answers when the remove command worked. Its first group, or a number right after it, is the count taken (fewer = the rest is asked next check). Any other answer counts as 'maybe taken' and the square is not tried again for 15 minutes. Empty = any answer without an error counts."
+        "description": "Regex (case-sensitive) the game answers when the remove command worked. Its first group, or a number right after it, is the count taken (fewer = the rest is asked next check). Any other answer counts as 'maybe taken' and the square is not tried again for 15 minutes. An empty answer counts as taken (Minecraft through Takaro sends no text). Empty pattern = any answer without an error counts."
       },
       "removeNonePattern": {
         "type": "string",

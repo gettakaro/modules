@@ -339,6 +339,9 @@ const tests = [
       expect(pmsOf(this, bob)).to.include('Bingo! You completed a line, but all 1 prizes are already won.');
       expect(balance(this, bob)).to.equal(300);
       expect(broadcasts(this).filter((m) => m.startsWith('FULL CARD'))).to.deep.equal(['FULL CARD! Bob marked all 9 bingo squares.']);
+      // Bob's line came after the only prize: the winners list shows prize places only.
+      await ok(this, bob, { action: 'winners' });
+      expect(pmsOf(this, bob).slice(-2)).to.deep.equal(['This round: 1. Alice.', 'Full card: Bob.']);
     },
   }),
 
@@ -534,6 +537,30 @@ const tests = [
       expect(calls(card.items[1])).to.equal(2);
       expect(cardOf(this, alice).marks.slice(0, 2)).to.deep.equal([false, false]);
       expect(rowsLike(this, 'bingo_part:')).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'consume mode: an empty answer (Minecraft through Takaro) counts as taken, once per square',
+    userConfig: { ...CUSTOM, consumeItems: true, games: { custom: { items: NINE, removeCommand: 'clear {name} {item} {amount}' } } },
+    setup: function () {
+      (this as any).inv = {};
+      addGame(this, { inventory: (this as any).inv });
+    },
+    test: async function () {
+      const alice = me(this);
+      const exec = this.client.stubs.gameserver.gameServerControllerExecuteCommand!;
+      exec.callsFake(async () => single({ success: true, rawResult: '' }));
+      await ok(this, alice, { action: 'start' });
+      await ok(this, alice);
+      const card = cardOf(this, alice);
+      ((this as any).inv as Inv)[alice.pog.playerId] = holding(this, alice, [0]);
+      actAs(this, alice);
+      await Promise.all([this.runCommand('bingo', { action: 'check', hours: 0 }), this.runCommand('bingo', { action: 'check', hours: 0 })]);
+      await ok(this, alice, { action: 'check' });
+      expect(exec.getCalls().filter((c: any) => c.args[1].command === `clear Alice ${card.items[0]} 1`)).to.have.length(1);
+      expect(cardOf(this, alice).marks[0]).to.equal(true);
     },
   }),
 

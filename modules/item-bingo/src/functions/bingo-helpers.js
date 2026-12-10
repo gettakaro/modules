@@ -3,7 +3,7 @@ import { takaro, data, checkPermission, TakaroUserError } from '@takaro/helpers'
 // ---- keys ------------------------------------------------------------------------------------
 // Server rows
 export const ROUND_KEY = 'bingo_round'; // { id, startedAt, endsAt, listName, pool: [{ code, name }], need, removeCommand, endedAt? }
-const LAST_KEY = 'bingo_last'; // { id, endedAt }: the round that ended last (break between auto rounds, winners)
+const LAST_KEY = 'bingo_last'; // { id, endedAt, stopped, placesTotal }: the round that ended last (break between auto rounds, winners)
 const START_LOCK_KEY = 'bingo_start_lock'; // one start at a time (admin command and cron)
 const placesKey = (id) => `bingo_places:${id}`; // counter: the n-th line finisher gets place n
 const endKey = (id) => `bingo_end:${id}`; // a round ends (and is announced) once
@@ -529,14 +529,13 @@ export async function endRound(round, reason, now = Date.now(), stopped = false)
       }
     }
     // stopped: a staff stop pauses automatic rounds until staff start one again.
-    await putRow(LAST_KEY, null, JSON.stringify({ id: round.id, endedAt: new Date(now).toISOString(), stopped }));
+    await putRow(LAST_KEY, null, JSON.stringify({ id: round.id, endedAt: new Date(now).toISOString(), stopped, placesTotal: (round.prizes ?? []).length }));
   } catch (err) {
     // Not ended: free the gate so the next cron run or stop tries again.
     await deleteRow(gateRow);
     throw err;
   }
-  const winners = await winnersOf(round.id);
-  const places = winners.lines.filter((w) => w.place <= (round.prizes ?? []).length || !(round.prizes ?? []).length);
+  const places = (await winnersOf(round.id, (round.prizes ?? []).length)).lines;
   const list = places.length ? places.map((w) => `${w.place}. ${w.name}`).join(', ') : 'nobody got a full line';
   await broadcast(`Item bingo is over (${reason}). Winners: ${list}.`);
   return true;
@@ -721,6 +720,12 @@ async function removeItems(template, pog, playerName, code, amount, { removeSucc
     return { status: 'failed', removed: 0 };
   }
   if (!successPattern) return { status: 'ok', removed: amount };
+  // Some connectors (Minecraft through Takaro) send no answer text for any command. Nothing can be
+  // confirmed then; the snapshot showed the items, so the removal counts (else the square could never be marked).
+  if (!raw.trim()) {
+    console.log(`item-bingo: the game sent no answer to ${command}; counted as taken`);
+    return { status: 'ok', removed: amount };
+  }
   const match = successPattern.exec(raw);
   if (!match) {
     // The command ran but the answer is not the expected one: the items may be gone. No second try for a while.
@@ -973,10 +978,11 @@ export async function claimFull(round, playerId, name) {
 
 // ---- winners ---------------------------------------------------------------------------------
 
-export async function winnersOf(roundId) {
+/** Line winners (only places with a prize when the round has prizes) and full-card winners of a round. */
+export async function winnersOf(roundId, placesTotal = 0) {
   const lines = (await searchRows([winKey(roundId)], null))
     .map((r) => parseJson(r.value))
-    .filter((w) => w && Number.isFinite(w.place))
+    .filter((w) => w && Number.isFinite(w.place) && (!placesTotal || w.place <= placesTotal))
     .sort((a, b) => a.place - b.place);
   const full = (await searchRows([fullWinKey(roundId)], null))
     .map((r) => parseJson(r.value))
