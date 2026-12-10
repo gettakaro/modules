@@ -1096,6 +1096,23 @@
       ]
     },
     {
+      "name": "wealth-tax",
+      "description": "Weekly tax on currency above a threshold (default 2% above 10,000, max 5,000 per player). Burned or paid into the community-fund pot. Warning PM a day before, PM with the amount after, /wealthtax shows your estimate, /wealthtaxadmin shows the last run and a preview. WEALTH_TAX_EXEMPT for VIP or staff. Fights inflation from earn modules.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "8008fcb745adaeda17cc9359a25cb486b359815aca3d9bd4e2abbe52870c1165",
+          "requiredCapabilities": [
+            "chat.send"
+          ]
+        }
+      ]
+    },
+    {
       "name": "weekly-top-rewards",
       "description": "Weekly Top Rewards ranks players every week on playtime, kills and currency earned. A cron job pays the top 3 per category (currency, optional items, optional expiring role), broadcasts the winners and can post them to Discord, including a live Discord leaderboard that keeps updating. Players check live standings with /weeklytop.",
       "latestVersion": "1.0.0",
