@@ -1,0 +1,143 @@
+{
+  "name": "wealth-tax",
+  "author": "Takaro",
+  "description": "Wealth tax: once a week every player with more currency than a threshold pays a small percentage of the part above it, capped per player. It slows down inflation when many modules pay out currency. The tax is burned (removed from the economy) or paid into the pot of the community-fund module. Players get a warning PM the day before, a PM with the amount after (or when they next join), and can check their estimate with /wealthtax. Players with WEALTH_TAX_EXEMPT (give it to VIP or staff roles) are never taxed, and players who were away longer than a set number of days are skipped. Admins see the last run and a preview with /wealthtaxadmin.",
+  "summary": "Weekly tax on currency above a threshold (default 2% above 10,000, max 5,000 per player). Burned or paid into the community-fund pot. Warning PM a day before, PM with the amount after, /wealthtax shows your estimate, /wealthtaxadmin shows the last run and a preview. WEALTH_TAX_EXEMPT for VIP or staff. Fights inflation from earn modules.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "threshold": {
+        "type": "number",
+        "title": "Tax-free amount",
+        "minimum": 0,
+        "default": 10000,
+        "description": "Only the part of a balance above this amount is taxed. A balance is never taken below it."
+      },
+      "ratePercent": {
+        "type": "number",
+        "title": "Tax rate (%)",
+        "minimum": 0,
+        "maximum": 50,
+        "default": 2,
+        "description": "Percent of the part above the tax-free amount taken each week. Rounded down to whole currency; a tax below 1 takes nothing. 0 turns the tax off."
+      },
+      "maxTaxPerPlayer": {
+        "type": "number",
+        "title": "Max tax per player per week",
+        "minimum": 0,
+        "default": 5000,
+        "description": "The most one player pays in one weekly run. 0 means no cap."
+      },
+      "taxDay": {
+        "type": "string",
+        "title": "Tax day (UTC)",
+        "enum": [
+          "Monday",
+          "Tuesday",
+          "Wednesday",
+          "Thursday",
+          "Friday",
+          "Saturday",
+          "Sunday"
+        ],
+        "default": "Sunday",
+        "description": "Day of the week (UTC) the tax is collected."
+      },
+      "taxHourUtc": {
+        "type": "number",
+        "title": "Tax hour (UTC)",
+        "minimum": 0,
+        "maximum": 23,
+        "default": 18,
+        "description": "Hour (UTC, 0-23) the tax is collected. The run starts within 10 minutes after it. If Takaro was down, a missed run is caught up within 24 hours."
+      },
+      "destination": {
+        "type": "string",
+        "title": "Where the tax goes",
+        "enum": [
+          "burn",
+          "communityFund"
+        ],
+        "default": "burn",
+        "description": "'burn' = removed from the economy. 'communityFund' = added to the pot of the community-fund module on this server (burned instead, with a log line, when that module is not installed). The fund's goal is checked at the next /fund contribution."
+      },
+      "activeWithinDays": {
+        "type": "number",
+        "title": "Only tax players seen in the last N days",
+        "minimum": 0,
+        "default": 30,
+        "description": "Players who have not been online for longer than this are skipped: their money is not moving, and they should not come back to a smaller balance. 0 taxes everyone."
+      },
+      "warnHoursBefore": {
+        "type": "number",
+        "title": "Warning (hours before)",
+        "minimum": 0,
+        "maximum": 72,
+        "default": 24,
+        "description": "Online players who will be taxed get one warning PM this many hours before the run. 0 = no warning."
+      },
+      "announceRun": {
+        "type": "boolean",
+        "title": "Announce the run",
+        "default": true,
+        "description": "After a run, tell the whole server how much was collected from how many players."
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "permissions": [
+    {
+      "permission": "WEALTH_TAX_EXEMPT",
+      "friendlyName": "Exempt from wealth tax",
+      "description": "Players with this permission are never taxed. Give it to VIP or staff roles. ROOT players are exempt too.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "WEALTH_TAX_MANAGE",
+      "friendlyName": "Manage wealth tax",
+      "description": "Allows /wealthtaxadmin: the last run's total and a preview of the next run.",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "wealthtax": {
+      "trigger": "wealthtax",
+      "description": "Shows your wealth tax estimate, the tax-free amount, the rate, the next run and where the money goes.",
+      "helpText": "Shows your wealth tax estimate, the tax-free amount, the rate, the next run and where the money goes.",
+      "function": "src/commands/wealthtax/index.js",
+      "arguments": []
+    },
+    "wealthtax-admin": {
+      "trigger": "wealthtaxadmin",
+      "description": "Admin: the last wealth tax run and a preview of what a run would collect now.",
+      "helpText": "Shows the last run's total and a preview of what a run would collect now. Needs WEALTH_TAX_MANAGE.",
+      "function": "src/commands/wealthtax-admin/index.js",
+      "arguments": []
+    }
+  },
+  "hooks": {
+    "wealth-tax-notice": {
+      "eventType": "player-connected",
+      "description": "Tells a player who was offline during the run how much tax was taken.",
+      "function": "src/hooks/wealth-tax-notice/index.js"
+    }
+  },
+  "cronJobs": {
+    "wealth-tax-tick": {
+      "temporalValue": "*/10 * * * *",
+      "description": "Every 10 minutes: collects the weekly tax once the configured day and hour have passed, and sends the warning PMs before it. Each player is taxed at most once per week.",
+      "function": "src/cronjobs/wealth-tax-tick/index.js"
+    }
+  },
+  "functions": {
+    "wealth-tax-helpers": {
+      "function": "src/functions/wealth-tax-helpers.js"
+    }
+  }
+}
