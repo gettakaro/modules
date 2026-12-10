@@ -74,16 +74,16 @@ async function main() {
   }
   const { actualPoints, multiplier, currencyPaid, cappedByDaily, clippedByDaily } = award;
 
-  const boostNote = multiplier > 1 ? ` (boost ×${multiplier.toFixed(2)})` : '';
+  const boostNote = multiplier > 1 ? ` (boost x${multiplier.toFixed(2)})` : '';
   const currencyNote = currencyPaid > 0 ? ` +${currencyPaid} currency` : '';
   const capNote = cappedByDaily
-    ? ' Daily point cap reached — no points awarded.'
+    ? ' Daily point cap reached - no points awarded.'
     : clippedByDaily
       ? ` Daily cap clipped reward to ${actualPoints} points.`
       : '';
 
   await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-    message: `⚡ FIRST! @${player.name} snapped ${round.prompt}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`,
+    message: `FIRST! @${player.name} snapped ${round.prompt}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`,
     opts: {},
   });
 }

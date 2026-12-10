@@ -45,15 +45,14 @@ async function main() {
   // Round expired with no winner
   await deleteRowById(row.id);
 
-  const emojiMap = { trivia: '❓', scramble: '🔤', mathrace: '➗', reactionrace: '⚡' };
-  const emoji = emojiMap[round.game] ?? '🎮';
+  const label = { trivia: 'TRIVIA:', scramble: 'SCRAMBLE:', mathrace: 'MATH:', reactionrace: 'REACTION:' }[round.game] ?? 'LIVE ROUND:';
 
   const answerDisplay = Array.isArray(round.answer)
     ? round.answer.join(', ')
     : String(round.answer);
 
   await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-    message: `${emoji} Time's up! Nobody got it. The answer was: ${answerDisplay}.`,
+    message: `${label} Time's up! Nobody got it. The answer was: ${answerDisplay}.`,
     opts: {},
   });
 

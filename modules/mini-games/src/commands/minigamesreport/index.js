@@ -21,7 +21,7 @@ async function main() {
   const totalGamesPlayed = allStats.reduce((s, st) => s + (st.gamesPlayed ?? 0), 0);
 
   // Per-game breakdown
-  const gameNames = ['wordle', 'hangman', 'hotcold', 'trivia', 'scramble', 'mathrace', 'reactionrace'];
+  const gameNames = ['wordle', 'hangman', 'hotcold', 'trivia', 'scramble', 'mathrace', 'reactionrace', 'wordchain', 'counting', 'hotpotato'];
   const perGameTotals = {};
   for (const g of gameNames) {
     perGameTotals[g] = { points: 0, plays: 0, wins: 0 };
@@ -42,7 +42,7 @@ async function main() {
     .slice(0, 5);
 
   const lines = [
-    `📋 miniGames Report (all-time lifetime stats)`,
+    `miniGames Report (all-time lifetime stats)`,
     `Players with stats: ${totalPlayers}`,
     `Total points awarded: ${totalPoints}`,
     `Total games played: ${totalGamesPlayed}`,
@@ -57,7 +57,7 @@ async function main() {
     }),
   ];
 
-  await pog.pm(lines.join('\n'));
+  for (const line of lines.filter((l) => l.trim())) await pog.pm(line.trim());
 }
 
 await main();

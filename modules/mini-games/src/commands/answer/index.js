@@ -84,22 +84,21 @@ async function main() {
   }
   const { actualPoints, multiplier, currencyPaid, cappedByDaily, clippedByDaily } = award;
 
-  const boostNote = multiplier > 1 ? ` (boost ×${multiplier.toFixed(2)})` : '';
+  const boostNote = multiplier > 1 ? ` (boost x${multiplier.toFixed(2)})` : '';
   const currencyNote = currencyPaid > 0 ? ` +${currencyPaid} currency` : '';
   const capNote = cappedByDaily
-    ? ' Daily point cap reached — no points awarded.'
+    ? ' Daily point cap reached - no points awarded.'
     : clippedByDaily
       ? ` Daily cap clipped reward to ${actualPoints} points.`
       : '';
 
-  const emojiMap = { trivia: '❓', scramble: '🔤', mathrace: '➗' };
-  const emoji = emojiMap[game] ?? '🎮';
+  const label = { trivia: 'TRIVIA:', scramble: 'SCRAMBLE:', mathrace: 'MATH:', reactionrace: 'REACTION:' }[game] ?? 'LIVE ROUND:';
 
   const winMsg = game === 'mathrace'
-    ? `${emoji} CORRECT! @${player.name} = ${round.answer}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`
+    ? `${label} CORRECT! @${player.name} = ${round.answer}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`
     : game === 'scramble'
-      ? `${emoji} CORRECT! @${player.name} unscrambled ${round.answer.toUpperCase()}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`
-      : `${emoji} CORRECT! @${player.name} wins. Answer: ${round.answer}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`;
+      ? `${label} CORRECT! @${player.name} unscrambled ${round.answer.toUpperCase()}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`
+      : `${label} CORRECT! @${player.name} wins. Answer: ${round.answer}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`;
 
   await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
     message: winMsg,

@@ -13,19 +13,19 @@ async function main() {
   const game = (rawGame && rawGame !== 'all') ? rawGame : null;
 
   const gameHelp = {
-    wordle: '🟩 Wordle: Guess the daily 5-letter word in 6 tries. /wordle <guess> or /wordle to check status.',
-    hangman: '🎪 Hangman: Guess the daily word letter by letter (6 wrong max). /hangman <letter|word> or /hangman for status.',
-    hotcold: '🌡️ Hot/Cold: Guess the secret number 1-1000 in 8 tries. /hotcold <number> or /hotcold for status.',
-    trivia: '❓ Trivia: Live rounds — first to /answer <answer> wins!',
-    scramble: '🔤 Scramble: Live rounds — unscramble the word. /answer <word>',
-    mathrace: '➗ Math race: Live rounds — solve the equation. /answer <number>',
-    reactionrace: '⚡ Reaction race: Live rounds — type the token in chat to win!',
+    wordle: 'Wordle: Guess the daily 5-letter word in 6 tries. /wordle <guess> or /wordle to check status. [A] = right spot, (A) = wrong spot, a = not in the word.',
+    hangman: 'Hangman: Guess the daily word letter by letter (6 wrong max). /hangman <letter|word> or /hangman for status.',
+    hotcold: 'Hot/Cold: Guess the secret number 1-1000 in 8 tries. /hotcold <number> or /hotcold for status.',
+    trivia: 'Trivia: Live rounds - first to /answer <answer> wins!',
+    scramble: 'Scramble: Live rounds - unscramble the word. /answer <word>',
+    mathrace: 'Math race: Live rounds - solve the equation. /answer <number>',
+    reactionrace: 'Reaction race: Live rounds - type the token in chat to win!',
     wordchain: 'Word chain (party round): type a word in chat that starts with the last letter of the previous word. No repeats, not twice in a row. Points per word, bonus for the last word.',
     counting: 'Counting (party round): count up together in chat, one number per message, not twice in a row. A wrong number breaks the chain. Points per number.',
     hotpotato: 'Hot potato (party round): the holder passes it with /potato <player> before it blows. Passing scores points, the holder at the boom loses points. /potato alone shows who has it.',
-    answer: '📣 /answer <response> — Answer the currently active live round.',
-    stats: '📊 /minigamestats [player] — View stats. /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato> — Leaderboards.',
-    puzzle: '🗓️ /puzzle — Today\'s puzzle status and time until midnight rollover.',
+    answer: '/answer <response> - Answer the currently active live round.',
+    stats: '/minigamestats [player] - View stats. /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato> - Leaderboards.',
+    puzzle: '/puzzle - Today\'s puzzle status and time until midnight rollover.',
   };
 
   if (game) {
@@ -46,16 +46,15 @@ async function main() {
   }
 
   const lines = [
-    '🎮 miniGames — Unified mini-game module',
-    '─────────────────────────────────────',
-    '📅 Daily puzzles: /wordle  /hangman  /hotcold',
-    '⚡ Live rounds: /answer <response>',
+    'miniGames - Unified mini-game module',
+    'Daily puzzles: /wordle  /hangman  /hotcold',
+    'Live rounds: /answer <response>',
     'Party rounds (if on): wordchain, counting, hotpotato',
-    '📊 Stats: /minigamestats  /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato>',
-    '🗓️ Status: /puzzle',
+    'Stats: /minigamestats  /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato>',
+    'Status: /puzzle',
     'Type /minigames <game> for per-game rules (e.g. /minigames wordle)',
   ];
-  await pog.pm(lines.join('\n'));
+  for (const line of lines.filter((l) => l.trim())) await pog.pm(line.trim());
 }
 
 await main();

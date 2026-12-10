@@ -26,7 +26,7 @@ async function main() {
     // (deduped per-day per-key). Send a personal PM so this admin always gets
     // feedback without re-broadcasting a global warning.
     const gameLabel = forcedGame ? ` game=${forcedGame}` : '';
-    await pog.pm(`⚠️ miniGames: could not fire${gameLabel} — content bank may be empty or all games disabled. Check the Variables tab.`);
+    await pog.pm(`miniGames: could not fire${gameLabel} - content bank may be empty or all games disabled. Check the Variables tab.`);
     return;
   }
 

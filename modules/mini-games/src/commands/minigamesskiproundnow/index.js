@@ -30,11 +30,10 @@ async function main() {
   }
   await deleteRowById(row.id);
 
-  const emojiMap = { trivia: '❓', scramble: '🔤', mathrace: '➗', reactionrace: '⚡' };
-  const emoji = emojiMap[round.game] ?? '🎮';
+  const label = { trivia: 'TRIVIA:', scramble: 'SCRAMBLE:', mathrace: 'MATH:', reactionrace: 'REACTION:' }[round.game] ?? 'LIVE ROUND:';
 
   await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-    message: `${emoji} Round cancelled by admin. The answer was: ${round.answer}.`,
+    message: `${label} Round cancelled by admin. The answer was: ${round.answer}.`,
     opts: {},
   });
 }

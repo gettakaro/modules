@@ -29,8 +29,8 @@ export function decodeHtmlEntities(s) {
     .replace(/&auml;/g, 'ä')
     .replace(/&ntilde;/g, 'ñ')
     .replace(/&hellip;/g, '...')
-    .replace(/&mdash;/g, '—')
-    .replace(/&ndash;/g, '–')
+    .replace(/&mdash;/g, '-')
+    .replace(/&ndash;/g, '-')
     .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(parseInt(code, 10)));
 }
 
@@ -267,7 +267,7 @@ export async function awardPoints({ gameServerId, moduleId, pog, game, points, c
           displayName = 'A player';
         }
       }
-      await sendBroadcast(gameServerId, `🎉 BIG SCORE! ${displayName} just scored ${actualPoints} points in ${game}!`);
+      await sendBroadcast(gameServerId, `BIG SCORE! ${displayName} just scored ${actualPoints} points in ${game}!`);
     }
   }
 
@@ -369,7 +369,7 @@ export async function warnAdminEmptyBank(gameServerId, moduleId, missingKeys) {
 
   await setVariable(gameServerId, moduleId, warnKey, { date: today, keys: [...new Set([...warned.keys, ...newKeys])] });
   await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-    message: `⚠️ [miniGames] Admin notice: content bank(s) are empty — no puzzle for today. Missing variable keys: ${newKeys.join(', ')}. Paste word lists / questions via the Takaro UI Variables tab.`,
+    message: `[miniGames] Admin notice: content bank(s) are empty - no puzzle for today. Missing variable keys: ${newKeys.join(', ')}. Paste word lists / questions via the Takaro UI Variables tab.`,
     opts: {},
   });
 }
@@ -435,7 +435,7 @@ function rand(min, max) {
 }
 
 function opSymbol(op) {
-  return op === '*' ? '×' : op === '/' ? '÷' : op;
+  return op === '*' ? 'x' : op;
 }
 
 // ─── Shared live-round fire logic ─────────────────────────────────────────────
@@ -478,7 +478,7 @@ export async function buildAndFireLiveRound(gameServerId, moduleId, config, forc
     round = { id, game, prompt: expr, answer: result, answerType: 'number', startedAt: new Date().toISOString(), expiresAt };
     await setActiveRound(gameServerId, moduleId, round);
     await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-      message: `➗ MATH: ${expr} = ? — /answer <number> (${answerWindowSec}s)`,
+      message: `MATH: ${expr} = ? - /answer <number> (${answerWindowSec}s)`,
       opts: {},
     });
 
@@ -497,7 +497,7 @@ export async function buildAndFireLiveRound(gameServerId, moduleId, config, forc
     round = { id, game, prompt: scrambled.toUpperCase(), answer: word, answerType: 'text', startedAt: new Date().toISOString(), expiresAt };
     await setActiveRound(gameServerId, moduleId, round);
     await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-      message: `🔤 SCRAMBLE: ${scrambled.toUpperCase()} — /answer <word> (${answerWindowSec}s)`,
+      message: `SCRAMBLE: ${scrambled.toUpperCase()} - /answer <word> (${answerWindowSec}s)`,
       opts: {},
     });
 
@@ -506,7 +506,7 @@ export async function buildAndFireLiveRound(gameServerId, moduleId, config, forc
     round = { id, game, prompt: token, answer: token, answerType: 'rawchat', startedAt: new Date().toISOString(), expiresAt };
     await setActiveRound(gameServerId, moduleId, round);
     await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-      message: `⚡ REACTION: first to type ${token} in chat wins! (${answerWindowSec}s)`,
+      message: `REACTION: first to type ${token} in chat wins! (${answerWindowSec}s)`,
       opts: {},
     });
 
@@ -570,13 +570,13 @@ export async function buildAndFireLiveRound(gameServerId, moduleId, config, forc
     let announcement;
     if (questionData.type === 'boolean') {
       displayedOptions = ['True', 'False'];
-      announcement = `❓ TRIVIA: ${questionData.question}\n/answer true or /answer false (${answerWindowSec}s)`;
+      announcement = [`TRIVIA: ${questionData.question}`, `/answer true or /answer false (${answerWindowSec}s)`];
     } else if (questionData.type === 'multiple' && questionData.incorrectAnswers?.length > 0) {
       const allOptions = fisherYatesShuffle([questionData.answer, ...questionData.incorrectAnswers]);
       displayedOptions = allOptions;
-      announcement = `❓ TRIVIA: ${questionData.question}\nOptions: ${allOptions.join(', ')} — /answer <choice> (${answerWindowSec}s)`;
+      announcement = [`TRIVIA: ${questionData.question}`, `Options: ${allOptions.join(', ')} - /answer <choice> (${answerWindowSec}s)`];
     } else {
-      announcement = `❓ TRIVIA: ${questionData.question} — /answer <your guess> (${answerWindowSec}s)`;
+      announcement = [`TRIVIA: ${questionData.question} - /answer <your guess> (${answerWindowSec}s)`];
     }
 
     round = {
@@ -590,10 +590,7 @@ export async function buildAndFireLiveRound(gameServerId, moduleId, config, forc
       expiresAt,
     };
     await setActiveRound(gameServerId, moduleId, round);
-    await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-      message: announcement,
-      opts: {},
-    });
+    for (const line of announcement) await sendBroadcast(gameServerId, line);
   }
 
   return round ?? null;
@@ -633,7 +630,23 @@ export async function takeRoundSlot(gameServerId, moduleId, round, step) {
   return takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(round)}:${step}`, ttl);
 }
 
-/** The active round together with its variable id, or null. */
+// Party step locks live only a few minutes, so a long busy round doesn't pile up lock variables.
+// That is safe because a caller whose read of the round is older than PARTY_MAX_READ_AGE_MS never acts on it:
+// to win an expired lock for step N it would have to have read the round long before that lock was first taken.
+const PARTY_SLOT_TTL_MS = 3 * 60 * 1000;
+const PARTY_MAX_READ_AGE_MS = 60 * 1000;
+
+/** takeRoundSlot for party rounds: short-lived lock, refused when this caller's copy of the round is too old. */
+export async function takePartySlot(gameServerId, moduleId, row, step) {
+  if (!(await takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(row.round)}:${step}`, PARTY_SLOT_TTL_MS))) return false;
+  if (Date.now() - (row.readAt ?? 0) > PARTY_MAX_READ_AGE_MS) {
+    console.error(`miniGames: ${row.round.game} step ${step} dropped, this caller read the round too long ago`);
+    return false;
+  }
+  return true;
+}
+
+/** The active round together with its variable id and when it was read, or null. */
 export async function getActiveRoundRow(gameServerId, moduleId) {
   const res = await takaro.variable.variableControllerSearch({
     filters: { key: ['minigames_active_round'], gameServerId: [gameServerId], moduleId: [moduleId] },
@@ -641,7 +654,7 @@ export async function getActiveRoundRow(gameServerId, moduleId) {
   const row = res.data.data[0];
   if (!row) return null;
   try {
-    return { id: row.id, round: JSON.parse(row.value) };
+    return { id: row.id, round: JSON.parse(row.value), readAt: Date.now() };
   } catch {
     return null;
   }
@@ -1084,7 +1097,7 @@ export async function handlePartyChat({ gameServerId, moduleId, config, player, 
   }
 
   const step = round.step + 1;
-  if (!(await takeRoundSlot(gameServerId, moduleId, round, step))) return; // someone else moved first
+  if (!(await takePartySlot(gameServerId, moduleId, row, step))) return; // someone else moved first
 
   if (round.game === 'counting' && Number(text) !== round.count + 1) {
     await settlePartyRound({
@@ -1148,7 +1161,7 @@ export async function passPotato({ gameServerId, moduleId, config, pog, player, 
   const target = pickByName(candidates, targetQuery);
 
   const step = round.step + 1;
-  if (!(await takeRoundSlot(gameServerId, moduleId, round, step))) {
+  if (!(await takePartySlot(gameServerId, moduleId, row, step))) {
     throw new TakaroUserError('The potato already moved. Try again.');
   }
   if (Date.now() >= roundDeadline(round)) {
@@ -1195,7 +1208,7 @@ export async function potatoHolderLeft({ gameServerId, moduleId, config, playerI
   const round = row?.round;
   if (!round || round.game !== 'hotpotato' || round.holderId !== playerId) return;
   if (Date.now() >= roundDeadline(round)) return; // the cron blows it up as usual
-  if (!(await takeRoundSlot(gameServerId, moduleId, round, round.step + 1))) return;
+  if (!(await takePartySlot(gameServerId, moduleId, row, round.step + 1))) return;
   const candidates = (await eligibleOnlinePlayers(gameServerId, moduleId, config)).filter((p) => p.playerId !== playerId);
   if (candidates.length === 0) {
     await settlePartyRound({ gameServerId, moduleId, config, row, reason: 'left', slotTaken: true });
@@ -1238,7 +1251,7 @@ const PAID_GATE_TTL_MS = 2 * 24 * 60 * 60 * 1000;
  */
 export async function settlePartyRound({ gameServerId, moduleId, config, row, reason, slotTaken = false, breaker = null }) {
   const { round } = row;
-  if (!slotTaken && !(await takeRoundSlot(gameServerId, moduleId, round, round.step + 1))) {
+  if (!slotTaken && !(await takePartySlot(gameServerId, moduleId, row, round.step + 1))) {
     // Someone else holds the next slot. If that caller died, end the round once it is long overdue.
     if (Date.now() > roundDeadline(round) + STUCK_ROUND_GRACE_MS
       && await takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(round)}:stuck`, 5 * 60 * 1000)) {

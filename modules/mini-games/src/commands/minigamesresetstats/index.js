@@ -20,7 +20,7 @@ async function main() {
   }
 
   await deleteVariable(gameServerId, moduleId, `minigames_stats:${target.id}`);
-  await pog.pm(`✅ Stats for ${target.name} have been reset.`);
+  await pog.pm(`Stats for ${target.name} have been reset.`);
 }
 
 await main();

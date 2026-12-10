@@ -176,6 +176,8 @@ const tests = [
       expect(r.count).to.equal(1);
       expect(r.step).to.equal(1);
       expect(Object.keys(r.scores)).to.have.length(1);
+      // Party step locks are short-lived, so long rounds don't pile up lock variables.
+      expect(rows(this, 'minigames_slot:r-counting:1')[0]!.expiresAt).to.equal(iso(180));
     },
   }),
 
@@ -633,6 +635,46 @@ const tests = [
       await ok(this, this.runCronJob('closeLiveRound'));
       await ok(this, this.runCronJob('closeLiveRound'));
       expect(balance(this, bob(this))).to.equal(4);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: '7D2D-safe: old commands and live rounds send no emoji and no line breaks',
+    userConfig: { triviaQuestionSource: 'custom', games: { trivia: true, scramble: false, mathrace: false, reactionrace: false } },
+    setup: function () {
+      const add = (key: string, value: unknown) => this.variables.insert({ key, value: JSON.stringify(value), gameServerId: this.gameServerId, moduleId: this.moduleId });
+      add('minigames_puzzle_today', { date: '2026-12-10', wordle: 'tiger', hangman: 'castle', hotcold: 500 });
+      add(`minigames_session:${this.player.id}:wordle`, { guesses: ['tried', 'river'], solved: false, completedAt: null });
+      add(`minigames_session:${this.player.id}:hotcold`, { guesses: [100, 700], solved: false });
+      add(`minigames_stats:${this.player.id}`, { totalPoints: 50, gamesPlayed: 3, biggestScore: { points: 40, game: 'trivia', at: null }, perGame: { trivia: { points: 40, plays: 1, wins: 1 }, counting: { points: 10, plays: 1, wins: 5 } }, streaks: { wordle: { current: 1, best: 2 } } });
+      add('minigames_content_wordle', { words: ['tiles', 'tiger', 'tried', 'river'] });
+      add('minigames_content_wordlist', { words: ['tiles', 'tiger', 'tried', 'river'] });
+      add('minigames_content_trivia', { questions: [{ question: 'Capital of France?', options: ['Paris', 'Rome', 'Oslo'], answerIndex: 0 }] });
+      add('minigames_leaderboard_cache', { topPoints: [{ name: 'Ann', value: 50 }], topWordle: [], topHangman: [], topStreak: [], refreshedAt: 'now' });
+    },
+    test: async function () {
+      await ok(this, cmd(this, ann(this), 'minigames'));
+      await ok(this, cmd(this, ann(this), 'minigames', { game: 'wordle' }));
+      await ok(this, cmd(this, ann(this), 'wordle'));
+      await ok(this, cmd(this, ann(this), 'wordle', { guess: 'tiles' }));
+      await ok(this, cmd(this, ann(this), 'hotcold'));
+      await ok(this, cmd(this, ann(this), 'puzzle'));
+      await ok(this, cmd(this, ann(this), 'minigamestats'));
+      await ok(this, cmd(this, ann(this), 'minigamestop', { category: 'points' }));
+      await ok(this, cmd(this, ann(this), 'minigamesreport'));
+      await ok(this, cmd(this, ann(this), 'minigamesfirenow', { game: 'trivia' }));
+      await ok(this, cmd(this, ann(this), 'minigamesskiproundnow'));
+      const all = this.messages.map((m: any) => m.message);
+      expect(all.length).to.be.greaterThan(20);
+      for (const m of all) {
+        expect(m, m).to.not.match(/\n/);
+        expect(m, m).to.not.match(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2190}-\u{21FF}\u{2300}-\u{23FF}─-╿]/u);
+      }
+      expect(all).to.include('2. r [I] v [E] [R]');
+      expect(all).to.include('[T] [I] l [E] s (3/6 left)');
+      expect(all).to.include('TRIVIA: Capital of France?');
+      expect(all.filter((m: string) => m.startsWith('Options: '))).to.have.length(1);
     },
   }),
 ];

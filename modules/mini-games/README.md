@@ -40,6 +40,7 @@ Set `triviaQuestionSource` to `custom` to use only your own question bank and ma
 - Every live round now pays **exactly once**: two correct answers at the same moment, or an answer racing the
   close cron, can no longer both win.
 - A refused currency payout is booked as owed and retried by the `closeLiveRound` cron. A payout that may have gone through (timeout, 5xx) is logged as `CHECK BY HAND` and never retried, so it can't pay twice.
+- All in-game messages are 7D2D-safe: no emoji, no line breaks (one message per line). Wordle feedback is now text: `[A]` right spot, `(A)` wrong spot, `a` not in the word.
 - Config fields have titles. Existing 1.0.0 configs keep working unchanged.
 
 ### 1.0.0
