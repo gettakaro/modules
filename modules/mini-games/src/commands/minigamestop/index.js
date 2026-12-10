@@ -11,8 +11,8 @@ async function main() {
   const moduleId = mod.moduleId;
   const category = args.category ? args.category.toLowerCase() : null;
 
-  if (!category || !['points', 'wordle', 'hangman', 'streak'].includes(category)) {
-    throw new TakaroUserError('Usage: /minigamestop <points|wordle|hangman|streak>');
+  if (!category || !['points', 'wordle', 'hangman', 'streak', 'wordchain', 'counting', 'hotpotato'].includes(category)) {
+    throw new TakaroUserError('Usage: /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato>');
   }
 
   const cache = await getVariable(gameServerId, moduleId, 'minigames_leaderboard_cache');
@@ -27,6 +27,9 @@ async function main() {
     wordle: 'topWordle',
     hangman: 'topHangman',
     streak: 'topStreak',
+    wordchain: 'topWordchain',
+    counting: 'topCounting',
+    hotpotato: 'topHotpotato',
   };
 
   const board = cache[keyMap[category]] ?? [];
@@ -41,6 +44,9 @@ async function main() {
     wordle: '🟩 Top Wordle Players',
     hangman: '🎪 Top Hangman Players',
     streak: '🔥 Top Wordle Streaks',
+    wordchain: 'Top Word Chain points',
+    counting: 'Top Counting points',
+    hotpotato: 'Top Hot Potato points',
   };
 
   const lines = [labelMap[category]];

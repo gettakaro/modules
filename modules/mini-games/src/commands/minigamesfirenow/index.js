@@ -1,6 +1,6 @@
 import { data, TakaroUserError, checkPermission } from '@takaro/helpers';
 import {
-  setVariable, getActiveRound, buildAndFireLiveRound,
+  setVariable, getActiveRound, fireAnyLiveRound,
 } from './mini-games-helpers.js';
 
 async function main() {
@@ -20,7 +20,7 @@ async function main() {
     throw new TakaroUserError('A live round is already active! Use /minigamesskiproundnow to cancel it first.');
   }
 
-  const round = await buildAndFireLiveRound(gameServerId, moduleId, config, forcedGame);
+  const round = await fireAnyLiveRound(gameServerId, moduleId, config, forcedGame);
   if (!round) {
     // buildAndFireLiveRound already sent an admin chat warning for empty banks
     // (deduped per-day per-key). Send a personal PM so this admin always gets

@@ -1,6 +1,6 @@
 import { data, takaro, TakaroUserError, checkPermission } from '@takaro/helpers';
 import {
-  getVariable, checkBanAndCap, awardPoints, clearActiveRound, normaliseAnswer, recordPlay,
+  getVariable, checkBanAndCap, awardPoints, clearActiveRound, normaliseAnswer, recordPlay, takeRoundSlot,
 } from './mini-games-helpers.js';
 
 async function main() {
@@ -39,6 +39,10 @@ async function main() {
   } else if (game === 'mathrace') {
     const guessNum = parseInt(response, 10);
     correct = !isNaN(guessNum) && guessNum === round.answer;
+  } else if (game === 'wordchain' || game === 'counting') {
+    throw new TakaroUserError('This is a party round! Just type your word or number in chat, no command needed.');
+  } else if (game === 'hotpotato') {
+    throw new TakaroUserError('This is a hot potato round! The holder passes it with the potato command.');
   } else if (game === 'reactionrace') {
     // reaction race uses the chat hook, not /answer
     throw new TakaroUserError('This is a Reaction Race! Type the token in chat, not as a command.');
@@ -51,6 +55,12 @@ async function main() {
   if (!correct) {
     // Silent drop — don't spam chat with "wrong answer"
     return;
+  }
+
+  // Atomic win gate: two correct answers at the same moment (or this answer racing the close cron)
+  // can never both win, so the round pays exactly once.
+  if (!(await takeRoundSlot(gameServerId, moduleId, round, 1))) {
+    throw new TakaroUserError('Too late, this round was just won or closed.');
   }
 
   // Winner — award points first so a transient API failure doesn't leave the player

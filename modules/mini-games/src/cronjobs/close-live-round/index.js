@@ -1,17 +1,44 @@
 import { data, takaro } from '@takaro/helpers';
-import { getActiveRound, clearActiveRound } from './mini-games-helpers.js';
+import {
+  getActiveRoundRow, deleteRowById, takeRoundSlot, payOwed, STUCK_ROUND_GRACE_MS, isPartyGame, roundDeadline, settlePartyRound,
+} from './mini-games-helpers.js';
 
 async function main() {
   const { gameServerId, module: mod } = data;
   const moduleId = mod.moduleId;
+  const config = mod.userConfig;
 
-  const round = await getActiveRound(gameServerId, moduleId);
-  if (!round) return;
+  try {
+    await payOwed(gameServerId, moduleId);
+  } catch (err) {
+    console.error(`miniGames closeLiveRound: owed payouts not settled: ${err?.message ?? err}`);
+  }
+
+  const row = await getActiveRoundRow(gameServerId, moduleId);
+  if (!row) return;
+  const { round } = row;
+
+  if (isPartyGame(round.game)) {
+    if (Date.now() < roundDeadline(round)) return;
+    await settlePartyRound({
+      gameServerId, moduleId, config, row, reason: round.game === 'hotpotato' ? 'exploded' : 'timeout',
+    });
+    return;
+  }
 
   if (!round.expiresAt || new Date(round.expiresAt) > new Date()) return;
 
+  // Same win gate as /answer and the reaction hook: a last-second winner and this close never both happen.
+  if (!(await takeRoundSlot(gameServerId, moduleId, round, 1))) {
+    if (Date.now() > new Date(round.expiresAt).getTime() + STUCK_ROUND_GRACE_MS) {
+      console.error(`miniGames closeLiveRound: round ${round.game} stuck after its win was claimed, clearing`);
+      await deleteRowById(row.id);
+    }
+    return;
+  }
+
   // Round expired with no winner
-  await clearActiveRound(gameServerId, moduleId);
+  await deleteRowById(row.id);
 
   const emojiMap = { trivia: '❓', scramble: '🔤', mathrace: '➗', reactionrace: '⚡' };
   const emoji = emojiMap[round.game] ?? '🎮';

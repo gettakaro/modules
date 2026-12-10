@@ -1,7 +1,8 @@
 import { data, TakaroUserError, checkPermission } from '@takaro/helpers';
+import { countingRecord, isLiveGameEnabled } from './mini-games-helpers.js';
 
 async function main() {
-  const { pog, arguments: args } = data;
+  const { pog, gameServerId, arguments: args, module: mod } = data;
 
   if (!checkPermission(pog, 'MINIGAMES_PLAY')) {
     throw new TakaroUserError('You do not have permission to use mini-games.');
@@ -19,17 +20,28 @@ async function main() {
     scramble: '🔤 Scramble: Live rounds — unscramble the word. /answer <word>',
     mathrace: '➗ Math race: Live rounds — solve the equation. /answer <number>',
     reactionrace: '⚡ Reaction race: Live rounds — type the token in chat to win!',
+    wordchain: 'Word chain (party round): type a word in chat that starts with the last letter of the previous word. No repeats, not twice in a row. Points per word, bonus for the last word.',
+    counting: 'Counting (party round): count up together in chat, one number per message, not twice in a row. A wrong number breaks the chain. Points per number.',
+    hotpotato: 'Hot potato (party round): the holder passes it with /potato <player> before it blows. Passing scores points, the holder at the boom loses points. /potato alone shows who has it.',
     answer: '📣 /answer <response> — Answer the currently active live round.',
-    stats: '📊 /minigamestats [player] — View stats. /minigamestop <points|wordle|hangman|streak> — Leaderboards.',
+    stats: '📊 /minigamestats [player] — View stats. /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato> — Leaderboards.',
     puzzle: '🗓️ /puzzle — Today\'s puzzle status and time until midnight rollover.',
   };
 
   if (game) {
     const help = gameHelp[game];
     if (!help) {
-      throw new TakaroUserError(`Unknown game: "${args.game}". Valid games: wordle, hangman, hotcold, trivia, scramble, mathrace, reactionrace`);
+      throw new TakaroUserError(`Unknown game: "${args.game}". Valid games: wordle, hangman, hotcold, trivia, scramble, mathrace, reactionrace, wordchain, counting, hotpotato`);
     }
-    await pog.pm(help);
+    let note = '';
+    if (['wordchain', 'counting', 'hotpotato'].includes(game) && !isLiveGameEnabled(mod.userConfig, game)) {
+      note = ' (Not switched on on this server.)';
+    }
+    if (game === 'counting') {
+      const record = await countingRecord(gameServerId, mod.moduleId);
+      if (record?.count) note += ` Server record: ${record.count}.`;
+    }
+    await pog.pm(help + note);
     return;
   }
 
@@ -38,7 +50,8 @@ async function main() {
     '─────────────────────────────────────',
     '📅 Daily puzzles: /wordle  /hangman  /hotcold',
     '⚡ Live rounds: /answer <response>',
-    '📊 Stats: /minigamestats  /minigamestop <points|wordle|hangman|streak>',
+    'Party rounds (if on): wordchain, counting, hotpotato',
+    '📊 Stats: /minigamestats  /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato>',
     '🗓️ Status: /puzzle',
     'Type /minigames <game> for per-game rules (e.g. /minigames wordle)',
   ];

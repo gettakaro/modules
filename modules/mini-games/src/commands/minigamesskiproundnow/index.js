@@ -1,5 +1,7 @@
 import { data, takaro, TakaroUserError, checkPermission } from '@takaro/helpers';
-import { getActiveRound, clearActiveRound } from './mini-games-helpers.js';
+import {
+  getActiveRoundRow, deleteRowById, takeRoundSlot, isPartyGame, settlePartyRound,
+} from './mini-games-helpers.js';
 
 async function main() {
   const { pog, gameServerId, module: mod } = data;
@@ -9,13 +11,24 @@ async function main() {
   }
 
   const moduleId = mod.moduleId;
-  const round = await getActiveRound(gameServerId, moduleId);
+  const row = await getActiveRoundRow(gameServerId, moduleId);
+  const round = row?.round;
 
   if (!round) {
     throw new TakaroUserError('There is no active live round to cancel.');
   }
 
-  await clearActiveRound(gameServerId, moduleId);
+  if (isPartyGame(round.game)) {
+    // Points already earned in the round are paid; no end bonus, no potato penalty.
+    const ended = await settlePartyRound({ gameServerId, moduleId, config: mod.userConfig, row, reason: 'cancelled' });
+    if (!ended) throw new TakaroUserError('The round is changing right now. Try again in a moment.');
+    return;
+  }
+
+  if (!(await takeRoundSlot(gameServerId, moduleId, round, 1))) {
+    throw new TakaroUserError('This round was just won or closed.');
+  }
+  await deleteRowById(row.id);
 
   const emojiMap = { trivia: '❓', scramble: '🔤', mathrace: '➗', reactionrace: '⚡' };
   const emoji = emojiMap[round.game] ?? '🎮';
