@@ -1,12 +1,18 @@
 // No permission check — fund status is intentionally public.
 import { data } from '@takaro/helpers';
-import { getFundTotal, getFundCycle } from './fund-helpers.js';
+import { getFundTotal, getFundCycle, completeRounds, goalOf } from './fund-helpers.js';
 
 async function main() {
-  const { pog, gameServerId, module: mod } = data;
+  const { pog, player, gameServerId, module: mod } = data;
 
   const moduleId = mod.moduleId;
-  const threshold = mod.userConfig.fundThreshold;
+
+  // The pot can also grow from outside (wealth-tax pays into it): a full pot completes its round here.
+  const goal = goalOf(mod.userConfig);
+  const threshold = goal;
+  if (goal > 0 && (await getFundTotal(gameServerId, moduleId)) >= goal) {
+    await completeRounds(gameServerId, moduleId, mod.userConfig, player.name);
+  }
 
   const [currentTotal, cycleCount] = await Promise.all([
     getFundTotal(gameServerId, moduleId),
