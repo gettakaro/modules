@@ -672,7 +672,7 @@ describe('event-alerts (module-VM)', () => {
     }).run();
 
     createModuleTest({
-      name: 'empty server with includeEmpty off: no alert and the low stretch resets (first player after the night starts fresh)',
+      name: 'empty server with includeEmpty off: no alert, and the stretch is marked as filling up from empty',
       module: MODULE,
       permissions: NONE,
       player: { online: false },
@@ -689,7 +689,102 @@ describe('event-alerts (module-VM)', () => {
       test: async function () {
         okRun(await this.runCronJob('low-population'));
         expect(this.messages).to.deep.equal([]);
+        const rows = this.variables.all.filter((r) => r.key === 'ea_lowpop_since');
+        expect(rows.map((r) => JSON.parse(r.value))).to.deep.equal([{ fromEmpty: true, seen: LATER.getTime() }]);
+      },
+    }).run();
+
+    createModuleTest({
+      name: 'morning after an empty night (includeEmpty off): a few players for hours never alert',
+      module: MODULE,
+      permissions: NONE,
+      otherPlayers: [STAFF],
+      now: LATER,
+      userConfig: LOWPOP,
+      setup: function () {
+        this.variables.insert({
+          key: 'ea_lowpop_since',
+          value: JSON.stringify({ fromEmpty: true, seen: LATER.getTime() - 3 * 60 * MIN }),
+          gameServerId: this.gameServerId,
+          moduleId: this.moduleId,
+        });
+      },
+      test: async function () {
+        okRun(await this.runCronJob('low-population'));
+        okRun(await this.runCronJob('low-population'));
+        expect(staffPms(this)).to.deep.equal([]);
+        expect(discordCalls(this)).to.deep.equal([]);
+        expect(this.variables.all.filter((r) => r.key === 'ea_lowpop_sent')).to.deep.equal([]);
+        const rows = this.variables.all.filter((r) => r.key === 'ea_lowpop_since');
+        expect(rows.map((r) => JSON.parse(r.value))).to.deep.equal([{ fromEmpty: true, seen: LATER.getTime() }]);
+      },
+    }).run();
+
+    createModuleTest({
+      name: 'morning ramp-up: once the count reached the threshold, a later drop alerts as normal',
+      module: MODULE,
+      permissions: NONE,
+      otherPlayers: [STAFF, BOB],
+      now: LATER,
+      userConfig: LOWPOP,
+      setup: function () {
+        this.variables.insert({
+          key: 'ea_lowpop_since',
+          value: JSON.stringify({ fromEmpty: true, seen: LATER.getTime() - MIN }),
+          gameServerId: this.gameServerId,
+          moduleId: this.moduleId,
+        });
+      },
+      test: async function () {
+        okRun(await this.runCronJob('low-population'));
         expect(this.variables.all.filter((r) => r.key === 'ea_lowpop_since')).to.deep.equal([]);
+      },
+    }).run();
+
+    createModuleTest({
+      name: 'server offline with includeEmpty off: the next low count is a ramp-up, no alert',
+      module: MODULE,
+      permissions: NONE,
+      otherPlayers: [STAFF],
+      now: LATER,
+      userConfig: LOWPOP,
+      setup: function () {
+        this.variables.insert({
+          key: 'ea_lowpop_since',
+          value: JSON.stringify({ since: LATER.getTime() - 20 * MIN, seen: LATER.getTime() - MIN }),
+          gameServerId: this.gameServerId,
+          moduleId: this.moduleId,
+        });
+        this.client.stubs.gameserver.gameServerControllerGetOne!.callsFake(async (id: string) =>
+          single({ id, name: 'Test server', reachable: false }),
+        );
+      },
+      test: async function () {
+        okRun(await this.runCronJob('low-population'));
+        const rows = this.variables.all.filter((r) => r.key === 'ea_lowpop_since');
+        expect(rows.map((r) => JSON.parse(r.value))).to.deep.equal([{ fromEmpty: true, seen: LATER.getTime() }]);
+      },
+    }).run();
+
+    createModuleTest({
+      name: 'includeEmpty on: an empty server is low too and alerts after the minutes',
+      module: MODULE,
+      permissions: NONE,
+      player: { online: false },
+      otherPlayers: [OFFLINE_STAFF],
+      now: LATER,
+      userConfig: { ...LOWPOP, lowPopulation: { ...LOWPOP.lowPopulation, includeEmpty: true } },
+      setup: function () {
+        this.variables.insert({
+          key: 'ea_lowpop_since',
+          value: JSON.stringify({ since: LATER.getTime() - 20 * MIN, seen: LATER.getTime() - MIN }),
+          gameServerId: this.gameServerId,
+          moduleId: this.moduleId,
+        });
+      },
+      test: async function () {
+        okRun(await this.runCronJob('low-population'));
+        expect(discordTexts(this)).to.deep.equal(['Low population on Test server: 0 online, below 3 for 20 minutes']);
       },
     }).run();
 

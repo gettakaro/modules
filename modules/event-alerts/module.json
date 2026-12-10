@@ -507,7 +507,7 @@
             "type": "boolean",
             "title": "Also alert when empty",
             "default": false,
-            "description": "Off: an empty server (0 online, e.g. at night) never alerts."
+            "description": "Off: an empty server (0 online, e.g. at night) never alerts, and neither do the first players after it (or after a restart): the alert waits until the count was back at the threshold once."
           },
           "toStaff": {
             "type": "boolean",

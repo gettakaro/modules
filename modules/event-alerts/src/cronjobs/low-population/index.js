@@ -19,26 +19,49 @@ async function clearSince(gameServerId, moduleId) {
 // A stretch not seen for this long is old (cron off, alert off, server down): start a new one.
 const STALE_MS = 5 * MIN_MS;
 
-/** When the current low stretch started. Each low reading also refreshes `seen`. */
-async function lowSince(gameServerId, moduleId, nowMs) {
-  const row = await findSince(gameServerId, moduleId);
-  let since = nowMs;
-  if (row) {
-    try {
-      const v = JSON.parse(row.value);
-      if (Number.isFinite(v.since) && Number.isFinite(v.seen) && nowMs - v.seen <= STALE_MS) since = v.since;
-    } catch {
-      // unreadable: start over
-    }
-  }
-  const value = JSON.stringify({ since, seen: nowMs });
+async function writeSince(row, value, gameServerId, moduleId) {
   try {
     if (row) await takaro.variable.variableControllerUpdate(row.id, { value });
     else await takaro.variable.variableControllerCreate({ key: SINCE_KEY, value, gameServerId, moduleId });
   } catch (err) {
-    // An overlapping run wrote it first: that start time is just as good.
-    console.log(`event-alerts: could not store the low-population start: ${err.message}`);
+    // An overlapping run wrote it first: that value is just as good.
+    console.log(`event-alerts: could not store the low-population state: ${err.message}`);
   }
+}
+
+function readSince(row) {
+  if (!row) return null;
+  try {
+    return JSON.parse(row.value);
+  } catch {
+    return null; // unreadable: start over
+  }
+}
+
+/**
+ * Empty or offline with includeEmpty off: remember that the server is filling up from empty.
+ * A low count after that is the morning ramp-up, not a drop, so it does not alert until the
+ * count has reached the threshold once.
+ */
+async function markFromEmpty(gameServerId, moduleId, nowMs) {
+  const row = await findSince(gameServerId, moduleId);
+  await writeSince(row, JSON.stringify({ fromEmpty: true, seen: nowMs }), gameServerId, moduleId);
+}
+
+/**
+ * When the current low stretch started, or null while the server is still filling up from empty.
+ * Each low reading also refreshes `seen`.
+ */
+async function lowSince(gameServerId, moduleId, nowMs) {
+  const row = await findSince(gameServerId, moduleId);
+  const v = readSince(row);
+  if (v && v.fromEmpty) {
+    await writeSince(row, JSON.stringify({ fromEmpty: true, seen: nowMs }), gameServerId, moduleId);
+    return null;
+  }
+  let since = nowMs;
+  if (v && Number.isFinite(v.since) && Number.isFinite(v.seen) && nowMs - v.seen <= STALE_MS) since = v.since;
+  await writeSince(row, JSON.stringify({ since, seen: nowMs }), gameServerId, moduleId);
   return since;
 }
 
@@ -59,20 +82,27 @@ async function main() {
   const server = await getServer(gameServerId);
   if (server.reachable === false) {
     console.log('event-alerts: server is offline, low-population check skipped');
-    await clearSince(gameServerId, moduleId);
+    // After a restart the count climbs from 0: treat it like an empty server.
+    if (cfg.includeEmpty) await clearSince(gameServerId, moduleId);
+    else await markFromEmpty(gameServerId, moduleId, Date.now());
     return;
   }
 
   const online = await countOnline(gameServerId);
-  // Empty does not count as low unless the admin wants it: the first player after an empty night
-  // starts a fresh stretch instead of inheriting the whole night.
-  if (online >= threshold || (online === 0 && !cfg.includeEmpty)) {
+  if (online >= threshold) {
     await clearSince(gameServerId, moduleId);
+    return;
+  }
+  // Empty does not count as low unless the admin wants it. The players who trickle in after an
+  // empty night are not a drop either: no alert until the count has been back at the threshold.
+  if (online === 0 && !cfg.includeEmpty) {
+    await markFromEmpty(gameServerId, moduleId, Date.now());
     return;
   }
 
   const now = Date.now();
   const since = await lowSince(gameServerId, moduleId, now);
+  if (since === null) return;
   const lowFor = Math.floor((now - since) / MIN_MS);
   if (lowFor < minutes) return;
 
