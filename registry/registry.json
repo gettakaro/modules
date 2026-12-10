@@ -439,6 +439,26 @@
       ]
     },
     {
+      "name": "item-bingo",
+      "description": "3x3 item bingo per player from per-game item lists (7D2D, Rust, Minecraft, Simulator, custom). bingo check reads the real inventory and marks squares; first full line wins 1st/2nd/3rd prize (currency/items), optional full-card bonus. Admin or weekly auto rounds, winners and all-time top list.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "5f2bc6c4f403614c3714b2917a02c076835dc540e19a0c0dc1353680e653454f",
+          "requiredCapabilities": [
+            "chat.send",
+            "console.execute",
+            "items.give"
+          ],
+          "minTakaroVersion": "2.7.0"
+        }
+      ]
+    },
+    {
       "name": "jail",
       "description": "Staff jail: save a jail spot, jail a player for N minutes with a reason, keep them inside a radius (checked every minute), auto-release them back to where they were or to a release point. Optional Jailed role while in jail. Commands: setjail, jail, unjail, jailed, jailtime. Works on any game that supports teleporting players.",
       "latestVersion": "1.0.0",
