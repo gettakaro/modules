@@ -4,6 +4,24 @@
   "description": "Modules made and reviewed by the Takaro team.",
   "modules": [
     {
+      "name": "achievements",
+      "description": "Lifetime achievements from real events (kills, PvP kills, deaths, playtime, days played, verified votes, currency earned). Each has a threshold, points, one-time currency/item/role reward and a text title. Bronze/Silver/Gold defaults. achievements = progress + next goals, achievements top = leaderboard, achievementsreset for staff. Exactly-once rewards. All games.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "24d2195f14fbbe132cdf55ca06be3f1f3645708a10bc44c7411596868cac513b",
+          "requiredCapabilities": [
+            "chat.send",
+            "items.give"
+          ]
+        }
+      ]
+    },
+    {
       "name": "advent-calendar",
       "description": "Daily door calendar (default Dec 1-24): players type advent once a day for currency, items or a role, with a bigger gift on the last door. Missed doors stay locked except with the catch-up permission (VIP). New-door announcements, join reminders, optional broadcasts and an admin preview. Reusable for Halloween or any event.",
       "latestVersion": "1.0.1",
