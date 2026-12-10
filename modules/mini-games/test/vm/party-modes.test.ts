@@ -429,11 +429,11 @@ const tests = [
 
   createModuleTest({
     ...BASE,
-    name: 'a failed currency payout is booked as owed and paid by the next close cron',
+    name: 'a refused currency payout (4xx) is booked as owed and paid by the next close cron',
     userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
     test: async function () {
       const add = this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!;
-      add.onFirstCall().rejects(new Error('HTTP 500'));
+      add.onFirstCall().rejects(Object.assign(new Error('Request failed with status code 400'), { response: { status: 400 } }));
       seedRound(this, counting({
         count: 3, step: 3, lastMoveAt: iso(-120),
         scores: { [bob(this).player.id]: { name: 'Bob', points: 6, moves: 3 } },
@@ -446,6 +446,103 @@ const tests = [
       expect(Number(rows(this, 'minigames_owed')[0]!.value)).to.equal(0);
       await ok(this, this.runCronJob('closeLiveRound'));
       expect(balance(this, bob(this))).to.equal(6);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'a payout that may have gone through (timeout/5xx) is not retried, so it can never pay twice',
+    userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
+    test: async function () {
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.onFirstCall().rejects(new Error('timeout of 10000ms exceeded'));
+      seedRound(this, counting({ count: 3, step: 3, lastMoveAt: iso(-120), scores: { [bob(this).player.id]: { name: 'Bob', points: 6, moves: 3 } } }));
+      const r = await ok(this, this.runCronJob('closeLiveRound'));
+      expect(rows(this, 'minigames_owed')).to.have.length(0);
+      expect(JSON.stringify(r.logs)).to.include('CHECK BY HAND');
+      await ok(this, this.runCronJob('closeLiveRound'));
+      expect(balance(this, bob(this))).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'a move whose save fails ends the round and pays the points earned so far',
+    userConfig: { games: ALL_PARTY_ON },
+    test: async function () {
+      seedRound(this, counting({ count: 2, step: 2, lastPlayerId: bob(this).player.id, scores: { [bob(this).player.id]: { name: 'Bob', points: 4, moves: 2 } } }));
+      this.client.stubs.variable.variableControllerUpdate!.onFirstCall().rejects(new Error('HTTP 503'));
+      await ok(this, chat(this, ann(this), '3'));
+      expect(round(this)).to.equal(null);
+      expect(broadcasts(this)).to.include('COUNTING ended early because of a server error. Nobody loses points.');
+      expect(stats(this, bob(this).player.id).totalPoints).to.equal(4);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'a round stuck on a taken slot is ended by the cron after the grace time, paying once',
+    userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
+    test: async function () {
+      seedRound(this, counting({ count: 2, step: 2, lastMoveAt: iso(-60 - 200), scores: { [bob(this).player.id]: { name: 'Bob', points: 4, moves: 2 } } }));
+      this.variables.insert({ key: 'minigames_slot:r-counting:3', value: '1', expiresAt: iso(3600), gameServerId: this.gameServerId, moduleId: this.moduleId });
+      await Promise.all([this.runCronJob('closeLiveRound'), this.runCronJob('closeLiveRound')]);
+      expect(round(this)).to.equal(null);
+      expect(balance(this, bob(this))).to.equal(4);
+      await ok(this, this.runCronJob('closeLiveRound'));
+      expect(balance(this, bob(this))).to.equal(4);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'a payout left behind by a crashed run is finished by the cron, players already paid are skipped',
+    userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
+    test: async function () {
+      this.variables.insert({
+        key: 'minigames_payout:r-x',
+        value: JSON.stringify({ roundId: 'r-x', game: 'wordchain', createdAt: iso(-300), entries: [
+          { playerId: ann(this).player.id, name: 'Ann', points: 10 },
+          { playerId: bob(this).player.id, name: 'Bob', points: 7 },
+        ] }),
+        gameServerId: this.gameServerId, moduleId: this.moduleId,
+      });
+      // Ann was paid before the crash.
+      this.variables.insert({ key: `minigames_paid:r-x:${ann(this).player.id}`, value: '1', expiresAt: iso(3600), gameServerId: this.gameServerId, moduleId: this.moduleId });
+      await Promise.all([this.runCronJob('closeLiveRound'), this.runCronJob('closeLiveRound')]);
+      expect(balance(this, ann(this))).to.equal(0);
+      expect(balance(this, bob(this))).to.equal(7);
+      expect(rows(this, 'minigames_payout:r-x')).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'hot potato: the holder leaving hands the potato to another online player',
+    userConfig: { games: ALL_PARTY_ON },
+    random: [0],
+    test: async function () {
+      seedRound(this, potato(this, { holderId: bob(this).player.id, holderName: 'Bob', holderGameId: bob(this).pog.gameId }));
+      actAs(this, bob(this));
+      await ok(this, this.runHook('onPlayerDisconnect', { eventType: 'player-disconnected', eventData: {} }));
+      const r = round(this);
+      expect(r.holderId).to.not.equal(bob(this).player.id);
+      expect(broadcasts(this)[0]).to.match(/^Bob left with the hot potato! It jumps to (Ann|Cid)\./);
+      // Someone else leaving changes nothing.
+      actAs(this, bob(this));
+      await ok(this, this.runHook('onPlayerDisconnect', { eventType: 'player-disconnected', eventData: {} }));
+      expect(round(this).step).to.equal(1);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'fire cron falls back to another game when hot potato cannot start',
+    otherPlayers: [{ name: 'Bob', currency: 0, permissions: [] }],
+    userConfig: { games: { trivia: false, scramble: false, reactionrace: false, mathrace: true, hotpotato: true } },
+    random: [0.99],
+    test: async function () {
+      await ok(this, this.runCronJob('fireLiveRound'));
+      expect(round(this).game).to.equal('mathrace');
     },
   }),
 ];

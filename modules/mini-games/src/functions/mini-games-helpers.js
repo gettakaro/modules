@@ -262,10 +262,7 @@ export async function awardPoints({ gameServerId, moduleId, pog, game, points, c
           displayName = 'A player';
         }
       }
-      await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-        message: `🎉 BIG SCORE! ${displayName} just scored ${actualPoints} points in ${game}!`,
-        opts: {},
-      });
+      await sendBroadcast(gameServerId, `🎉 BIG SCORE! ${displayName} just scored ${actualPoints} points in ${game}!`);
     }
   }
 
@@ -656,6 +653,13 @@ async function bumpOwed(gameServerId, moduleId, playerId, amount) {
   return Number(res.data.data.value);
 }
 
+/** True when an API error proves the request was refused (4xx other than 408/409/429) or never sent. */
+function surelyNotApplied(err) {
+  const status = Number(err?.response?.status ?? err?.status);
+  if (Number.isFinite(status) && status > 0) return status >= 400 && status < 500 && ![408, 409, 429].includes(status);
+  return ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(err?.code);
+}
+
 /** Pays currency. If the call fails the amount is booked as owed and the closeLiveRound cron retries it. */
 export async function payCurrencyOrOwe(gameServerId, moduleId, playerId, amount) {
   if (!(amount > 0)) return true;
@@ -663,6 +667,11 @@ export async function payCurrencyOrOwe(gameServerId, moduleId, playerId, amount)
     await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, playerId, { currency: amount });
     return true;
   } catch (err) {
+    if (!surelyNotApplied(err)) {
+      // Timeout or 5xx: the server may have paid already. Retrying could pay twice, so leave it to a human.
+      console.error(`miniGames: CHECK BY HAND: paying ${amount} currency to player ${playerId} may or may not have gone through: ${err?.message ?? err}`);
+      return false;
+    }
     console.error(`miniGames: paying ${amount} to ${playerId} failed (${err?.message ?? err}), booking it as owed`);
   }
   try {
@@ -675,11 +684,17 @@ export async function payCurrencyOrOwe(gameServerId, moduleId, playerId, amount)
 
 /** Retries owed payouts. Takes the amount off first: a parallel run sees a negative value and backs off. */
 export async function payOwed(gameServerId, moduleId) {
-  const res = await takaro.variable.variableControllerSearch({
-    filters: { key: [OWED_KEY], gameServerId: [gameServerId], moduleId: [moduleId] },
-    limit: 100,
-  });
-  for (const row of res.data.data) {
+  const rows = [];
+  for (let page = 0; page < 50; page++) {
+    const res = await takaro.variable.variableControllerSearch({
+      filters: { key: [OWED_KEY], gameServerId: [gameServerId], moduleId: [moduleId] },
+      limit: 100,
+      page,
+    });
+    rows.push(...res.data.data);
+    if (res.data.data.length < 100) break;
+  }
+  for (const row of rows) {
     const amount = Math.floor(Number(row.value) || 0);
     if (amount <= 0 || !row.playerId) continue;
     const left = await bumpOwed(gameServerId, moduleId, row.playerId, -amount);
@@ -691,8 +706,12 @@ export async function payOwed(gameServerId, moduleId) {
       await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, row.playerId, { currency: amount });
       console.log(`miniGames: paid ${amount} owed currency to ${row.playerId}`);
     } catch (err) {
-      console.error(`miniGames: owed payout to ${row.playerId} failed again: ${err?.message ?? err}`);
-      await bumpOwed(gameServerId, moduleId, row.playerId, amount);
+      if (surelyNotApplied(err)) {
+        console.error(`miniGames: owed payout to ${row.playerId} failed again: ${err?.message ?? err}`);
+        await bumpOwed(gameServerId, moduleId, row.playerId, amount);
+      } else {
+        console.error(`miniGames: CHECK BY HAND: owed payout of ${amount} to player ${row.playerId} may or may not have gone through: ${err?.message ?? err}`);
+      }
     }
   }
 }
@@ -714,7 +733,7 @@ export async function deductPoints(gameServerId, moduleId, playerId, game, point
   stats.totalPoints = (stats.totalPoints ?? 0) - removed;
   if (!stats.perGame) stats.perGame = {};
   if (!stats.perGame[game]) stats.perGame[game] = { points: 0, plays: 0, wins: 0 };
-  stats.perGame[game].points = (stats.perGame[game].points ?? 0) - removed;
+  stats.perGame[game].points = Math.max((stats.perGame[game].points ?? 0) - removed, 0);
   await setVariable(gameServerId, moduleId, statsKey, stats);
   return removed;
 }
@@ -877,15 +896,24 @@ export async function fireAnyLiveRound(gameServerId, moduleId, config, forcedGam
     if (!isLiveGameEnabled(config, forcedGame)) {
       throw new TakaroUserError(`Game "${forcedGame}" is disabled in config.`);
     }
-  } else {
-    const enabled = ALL_LIVE_GAMES.filter((g) => isLiveGameEnabled(config, g));
-    if (enabled.length === 0) return null;
-    game = enabled[Math.floor(Math.random() * enabled.length)];
+    return startLiveGame(gameServerId, moduleId, config, forcedGame, true);
   }
+  // Random pick; when a game can't start (e.g. hot potato with 1 player), try the others.
+  let left = ALL_LIVE_GAMES.filter((g) => isLiveGameEnabled(config, g));
+  while (left.length > 0) {
+    game = left[Math.floor(Math.random() * left.length)];
+    const round = await startLiveGame(gameServerId, moduleId, config, game, false);
+    if (round) return round;
+    left = left.filter((g) => g !== game);
+  }
+  return null;
+}
+
+async function startLiveGame(gameServerId, moduleId, config, game, forced) {
   if (!isPartyGame(game)) return buildAndFireLiveRound(gameServerId, moduleId, config, game);
   if (game === 'wordchain') return startWordChain(gameServerId, moduleId, config);
   if (game === 'counting') return startCounting(gameServerId, moduleId, config);
-  return startHotPotato(gameServerId, moduleId, config, Boolean(forcedGame));
+  return startHotPotato(gameServerId, moduleId, config, forced);
 }
 
 function baseRound(game, pc) {
@@ -1051,7 +1079,9 @@ export async function handlePartyChat({ gameServerId, moduleId, config, player, 
   try {
     await updateActiveRoundRow(row.id, next);
   } catch (err) {
-    console.error(`miniGames: ${round.game} move by ${player.id} not saved (round gone?): ${err?.message ?? err}`);
+    // We hold the next step slot, so nobody else can move: end the round now and pay what was earned.
+    console.error(`miniGames: ${round.game} move by ${player.id} not saved, ending the round: ${err?.message ?? err}`);
+    await settlePartyRound({ gameServerId, moduleId, config, row, reason: 'error', slotTaken: true });
     return;
   }
   if (milestone) await sendBroadcast(gameServerId, milestone);
@@ -1088,6 +1118,11 @@ export async function passPotato({ gameServerId, moduleId, config, pog, player, 
   if (!(await takeRoundSlot(gameServerId, moduleId, round, step))) {
     throw new TakaroUserError('The potato already moved. Try again.');
   }
+  if (Date.now() >= roundDeadline(round)) {
+    // The fuse ran out while we looked up players: it blows in the passer's hands.
+    await settlePartyRound({ gameServerId, moduleId, config, row, reason: 'exploded', slotTaken: true });
+    throw new TakaroUserError('Too late, the potato just blew up!');
+  }
 
   const next = { ...round, scores: { ...round.scores }, passes: { ...round.passes }, step };
   // passes = scoring passes per player. Bounce-back passes and passes over the per-round cap score
@@ -1109,8 +1144,9 @@ export async function passPotato({ gameServerId, moduleId, config, pog, player, 
   try {
     await updateActiveRoundRow(row.id, next);
   } catch (err) {
-    console.error(`miniGames: potato pass by ${player.id} not saved: ${err?.message ?? err}`);
-    throw new TakaroUserError('Too late, the potato round just ended.');
+    console.error(`miniGames: potato pass by ${player.id} not saved, ending the round: ${err?.message ?? err}`);
+    await settlePartyRound({ gameServerId, moduleId, config, row, reason: 'error', slotTaken: true });
+    throw new TakaroUserError('Something went wrong, the potato round ended without a penalty.');
   }
   await sendBroadcast(gameServerId, `${player.name} tossed the hot potato to ${target.name}! ${target.name}: ${prefix}potato <player> to get rid of it.`);
   if (!scores && round.passPoints > 0) {
@@ -1118,33 +1154,80 @@ export async function passPotato({ gameServerId, moduleId, config, pog, player, 
   }
 }
 
+// ─── Holder leaves ────────────────────────────────────────────────────────────
+
+/** The potato holder disconnected: the potato jumps to a random eligible online player, or the round ends without penalty. */
+export async function potatoHolderLeft({ gameServerId, moduleId, config, playerId }) {
+  const row = await getActiveRoundRow(gameServerId, moduleId);
+  const round = row?.round;
+  if (!round || round.game !== 'hotpotato' || round.holderId !== playerId) return;
+  if (Date.now() >= roundDeadline(round)) return; // the cron blows it up as usual
+  if (!(await takeRoundSlot(gameServerId, moduleId, round, round.step + 1))) return;
+  const candidates = (await eligibleOnlinePlayers(gameServerId, moduleId, config)).filter((p) => p.playerId !== playerId);
+  if (candidates.length === 0) {
+    await settlePartyRound({ gameServerId, moduleId, config, row, reason: 'left', slotTaken: true });
+    return;
+  }
+  const target = candidates[Math.floor(Math.random() * candidates.length)];
+  const next = {
+    ...round, step: round.step + 1, holderId: target.playerId, holderName: target.name, holderGameId: target.gameId,
+    lastPlayerId: null, lastPlayerName: null, lastMoveAt: new Date().toISOString(),
+  };
+  try {
+    await updateActiveRoundRow(row.id, next);
+  } catch (err) {
+    console.error(`miniGames: potato hand-over after ${playerId} left not saved, ending the round: ${err?.message ?? err}`);
+    await settlePartyRound({ gameServerId, moduleId, config, row, reason: 'left', slotTaken: true });
+    return;
+  }
+  const prefix = await prefixOf(gameServerId);
+  await sendBroadcast(gameServerId, `${round.holderName} left with the hot potato! It jumps to ${target.name}. ${target.name}: ${prefix}potato <player> to get rid of it.`);
+}
+
 // ─── Ending ───────────────────────────────────────────────────────────────────
 
+const PAYOUT_KEY_PREFIX = 'minigames_payout:';
+const PAID_GATE_TTL_MS = 2 * 24 * 60 * 60 * 1000;
+
 /**
- * Ends a party round exactly once: claims the next step slot (unless the caller already did), clears
- * the round, then pays the points collected in it. reason: timeout | broken | exploded | cancelled.
- * Returns true when this caller ended the round.
+ * Ends a party round exactly once and pays the points collected in it.
+ * Claims the next step slot (unless the caller already did). Deleting the round row is the second gate:
+ * only the caller whose delete succeeds pays. Before paying, the payouts are written to a payout row,
+ * so the closeLiveRound cron can finish them if this run dies halfway (each player has its own paid gate).
+ * reason: timeout | broken | exploded | cancelled | left | error. Returns true when this caller ended the round.
  */
 export async function settlePartyRound({ gameServerId, moduleId, config, row, reason, slotTaken = false, breaker = null }) {
   const { round } = row;
   if (!slotTaken && !(await takeRoundSlot(gameServerId, moduleId, round, round.step + 1))) {
-    // Someone else is moving or ending it. If that caller died, clear the round once it is long overdue.
-    if (Date.now() > roundDeadline(round) + STUCK_ROUND_GRACE_MS) {
-      console.error(`miniGames: ${round.game} round ${round.id} stuck past its deadline, clearing without payout`);
-      await deleteRowById(row.id);
+    // Someone else holds the next slot. If that caller died, end the round once it is long overdue.
+    if (Date.now() > roundDeadline(round) + STUCK_ROUND_GRACE_MS
+      && await takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(round)}:stuck`, 5 * 60 * 1000)) {
+      console.error(`miniGames: ${round.game} round ${round.id} stuck past its deadline, ending it and paying what was earned`);
+      return finishPartyRound({ gameServerId, moduleId, config, row, reason: 'error', breaker: null });
     }
     return false;
   }
-  await deleteRowById(row.id);
+  return finishPartyRound({ gameServerId, moduleId, config, row, reason, breaker });
+}
+
+async function finishPartyRound({ gameServerId, moduleId, config, row, reason, breaker }) {
+  const { round } = row;
+  if (!(await deleteRowById(row.id))) return false; // already ended by someone else, or the API failed: the cron retries
 
   const scores = Object.fromEntries(Object.entries(round.scores ?? {}).map(([id, s]) => [id, { ...s }]));
+  const plain = reason === 'cancelled' || reason === 'error' || reason === 'left'; // no bonus, no penalty, no record
+  const label = { wordchain: 'WORD CHAIN', counting: 'COUNTING', hotpotato: 'HOT POTATO' }[round.game];
   const lines = [];
 
-  if (round.game === 'wordchain') {
+  if (reason === 'cancelled') {
+    lines.push(round.game === 'hotpotato' ? `HOT POTATO cancelled by an admin. ${round.holderName} got lucky.` : `${label} cancelled by an admin.`);
+  } else if (reason === 'error') {
+    lines.push(`${label} ended early because of a server error. Nobody loses points.`);
+  } else if (reason === 'left') {
+    lines.push(`HOT POTATO over: ${round.holderName} left and nobody else can catch it.`);
+  } else if (round.game === 'wordchain') {
     const played = (round.words?.length ?? 1) - 1;
-    if (reason === 'cancelled') {
-      lines.push(`WORD CHAIN cancelled by an admin after ${played} words.`);
-    } else if (played === 0) {
+    if (played === 0) {
       lines.push('WORD CHAIN over: nobody played a word.');
     } else {
       const last = round.words[round.words.length - 1].toUpperCase();
@@ -1154,14 +1237,10 @@ export async function settlePartyRound({ gameServerId, moduleId, config, row, re
     }
   } else if (round.game === 'counting') {
     const reached = round.count ?? 0;
-    if (reason === 'broken' && breaker) {
-      lines.push(`COUNTING broken by ${breaker.name}: typed ${breaker.typed}, needed ${breaker.needed}. The chain reached ${reached}.`);
-    } else if (reason === 'cancelled') {
-      lines.push(`COUNTING cancelled by an admin at ${reached}.`);
-    } else {
-      lines.push(`COUNTING over: the chain reached ${reached}.`);
-    }
-    if (reached > 0 && reason !== 'cancelled') {
+    lines.push(reason === 'broken' && breaker
+      ? `COUNTING broken by ${breaker.name}: typed ${breaker.typed}, needed ${breaker.needed}. The chain reached ${reached}.`
+      : `COUNTING over: the chain reached ${reached}.`);
+    if (reached > 0) {
       try {
         const record = await getVariable(gameServerId, moduleId, COUNTING_RECORD_KEY);
         if (!record || reached > (record.count ?? 0)) {
@@ -1175,52 +1254,86 @@ export async function settlePartyRound({ gameServerId, moduleId, config, row, re
         console.error(`miniGames: could not update the counting record: ${err?.message ?? err}`);
       }
     }
-  } else if (round.game === 'hotpotato') {
-    if (reason === 'cancelled') {
-      lines.push(`HOT POTATO cancelled by an admin. ${round.holderName} got lucky.`);
-    } else {
-      let lost = 0;
-      try {
-        if (round.penalty > 0) lost = await deductPoints(gameServerId, moduleId, round.holderId, 'hotpotato', round.penalty);
-        await recordPlay(gameServerId, moduleId, round.holderId, 'hotpotato');
-      } catch (err) {
-        console.error(`miniGames: hot potato penalty for ${round.holderId} failed: ${err?.message ?? err}`);
-      }
-      lines.push(`BOOM! The potato blew up in ${round.holderName}'s hands. ${round.holderName} loses ${lost} points.`);
-    }
   }
 
-  // Pay each player once, one at a time. One failure never stops the others.
+  const entries = Object.entries(scores).map(([playerId, s]) => ({ playerId, name: s.name, points: s.points }));
+  const payout = { roundId: roundKey(round), game: round.game, entries, createdAt: new Date().toISOString() };
+  const paid = await payPartyPayout({ gameServerId, moduleId, config, payout, saveFirst: true });
+  if (paid.length > 0) lines.push(`Points: ${paid.slice(0, 8).join(', ')}${paid.length > 8 ? ', ...' : ''}.`);
+
+  // The penalty comes after the payouts, so the holder's own pass points from this round count too.
+  if (round.game === 'hotpotato' && !plain) {
+    let lost = 0;
+    try {
+      if (round.penalty > 0) lost = await deductPoints(gameServerId, moduleId, round.holderId, 'hotpotato', round.penalty);
+      if (!scores[round.holderId]) await recordPlay(gameServerId, moduleId, round.holderId, 'hotpotato');
+    } catch (err) {
+      console.error(`miniGames: hot potato penalty for ${round.holderId} failed: ${err?.message ?? err}`);
+    }
+    lines.unshift(`BOOM! The potato blew up in ${round.holderName}'s hands. ${round.holderName} loses ${lost} points.`);
+  }
+
+  for (const line of lines) await sendBroadcast(gameServerId, line);
+  console.log(`miniGames: ${round.game} round ${round.id} ended (${reason}), paid ${paid.length} players`);
+  return true;
+}
+
+/**
+ * Pays every entry of a payout once (per-player gate), then removes the payout row.
+ * saveFirst: write the payout row before paying, so a crash halfway can be finished by the cron.
+ * Returns the "Name +points" notes of players paid in this run.
+ */
+async function payPartyPayout({ gameServerId, moduleId, config, payout, saveFirst, rowId = null }) {
+  let payoutRowId = rowId;
+  if (saveFirst) {
+    try {
+      const res = await takaro.variable.variableControllerCreate({
+        key: `${PAYOUT_KEY_PREFIX}${payout.roundId}`, value: JSON.stringify(payout), gameServerId, moduleId,
+      });
+      payoutRowId = res.data.data.id;
+    } catch (err) {
+      console.error(`miniGames: could not save payout of round ${payout.roundId}, paying directly: ${err?.message ?? err}`);
+    }
+  }
   const paid = [];
   let currencyName = null;
-  for (const [playerId, s] of Object.entries(scores)) {
-    if (round.game === 'hotpotato' && playerId === round.holderId && reason !== 'cancelled') {
-      // The holder already had recordPlay above.
-    } else {
-      try { await recordPlay(gameServerId, moduleId, playerId, round.game); } catch (err) {
-        console.error(`miniGames: recordPlay for ${playerId} failed: ${err?.message ?? err}`);
-      }
-    }
-    if (!(s.points > 0)) continue;
+  for (const e of payout.entries) {
+    if (!(await takeGate(gameServerId, moduleId, `minigames_paid:${payout.roundId}:${e.playerId}`, PAID_GATE_TTL_MS))) continue;
     try {
-      const pog = await findPogByPlayerId(gameServerId, playerId);
+      await recordPlay(gameServerId, moduleId, e.playerId, payout.game);
+      if (!(e.points > 0)) continue;
+      const pog = await findPogByPlayerId(gameServerId, e.playerId);
       if (!pog) throw new Error('player not on this server');
-      const res = await awardPoints({ gameServerId, moduleId, pog, game: round.game, points: s.points, config, playerName: s.name });
-      let note = `${s.name} +${res.actualPoints}`;
+      const res = await awardPoints({ gameServerId, moduleId, pog, game: payout.game, points: e.points, config, playerName: e.name });
+      let note = `${e.name} +${res.actualPoints}`;
       if (res.currencyPaid > 0) {
         currencyName = currencyName ?? await getSettingValue(gameServerId, 'currencyName', 'currency');
         note += ` (${res.currencyPaid} ${currencyName})`;
       }
       paid.push(note);
     } catch (err) {
-      console.error(`miniGames: ${round.game} payout of ${s.points} points to ${playerId} failed: ${err?.message ?? err}`);
+      console.error(`miniGames: ${payout.game} payout of ${e.points} points to ${e.playerId} failed: ${err?.message ?? err}`);
     }
   }
-  if (paid.length > 0) lines.push(`Points: ${paid.slice(0, 8).join(', ')}${paid.length > 8 ? ', ...' : ''}.`);
+  if (payoutRowId) await deleteRowById(payoutRowId);
+  return paid;
+}
 
-  for (const line of lines) await sendBroadcast(gameServerId, line);
-  console.log(`miniGames: ${round.game} round ${round.id} ended (${reason}), paid ${paid.length} players`);
-  return true;
+/** closeLiveRound: finishes party payouts a crashed run left behind (older than 2 minutes). */
+export async function finishLeftoverPayouts(gameServerId, moduleId, config) {
+  const res = await takaro.variable.variableControllerSearch({
+    filters: { gameServerId: [gameServerId], moduleId: [moduleId] },
+    search: { key: [PAYOUT_KEY_PREFIX] },
+    limit: 20,
+  });
+  for (const row of res.data.data) {
+    if (!row.key.startsWith(PAYOUT_KEY_PREFIX)) continue;
+    let payout;
+    try { payout = JSON.parse(row.value); } catch { continue; }
+    if (Date.now() - new Date(payout.createdAt).getTime() < 2 * 60 * 1000) continue;
+    console.error(`miniGames: finishing leftover payout of round ${payout.roundId}`);
+    await payPartyPayout({ gameServerId, moduleId, config, payout, saveFirst: false, rowId: row.id });
+  }
 }
 
 // ─── Help + record ────────────────────────────────────────────────────────────

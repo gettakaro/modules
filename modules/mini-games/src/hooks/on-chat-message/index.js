@@ -1,6 +1,6 @@
 import { data, takaro, checkPermission } from '@takaro/helpers';
 import {
-  getActiveRoundRow, clearActiveRound, awardPoints, recordPlay, findPogByPlayerId, checkBanAndCap, takeRoundSlot, handlePartyChat,
+  getActiveRoundRow, deleteRowById, awardPoints, recordPlay, findPogByPlayerId, checkBanAndCap, takeRoundSlot, handlePartyChat,
 } from './mini-games-helpers.js';
 
 async function main() {
@@ -58,13 +58,21 @@ async function main() {
   // Atomic win gate: of several players typing the token at once, exactly one wins and is paid.
   if (!(await takeRoundSlot(gameServerId, moduleId, round, 1))) return;
 
-  await clearActiveRound(gameServerId, moduleId);
+  // End exactly this round (by row id, never a newer one), then pay.
+  await deleteRowById(row.id);
 
-  await recordPlay(gameServerId, moduleId, pog.playerId, 'reactionrace');
-  const { actualPoints, multiplier, currencyPaid, cappedByDaily, clippedByDaily } = await awardPoints({
-    gameServerId, moduleId, pog, game: 'reactionrace', points: config.pointsReactionRaceWin ?? 20, config,
-    playerName: player.name,
-  });
+  let award;
+  try {
+    await recordPlay(gameServerId, moduleId, pog.playerId, 'reactionrace');
+    award = await awardPoints({
+      gameServerId, moduleId, pog, game: 'reactionrace', points: config.pointsReactionRaceWin ?? 20, config,
+      playerName: player.name,
+    });
+  } catch (err) {
+    console.error(`miniGames onChatMessage: CHECK BY HAND: ${player.name} (${pog.playerId}) won reactionrace but saving points failed: ${err?.message ?? err}`);
+    return;
+  }
+  const { actualPoints, multiplier, currencyPaid, cappedByDaily, clippedByDaily } = award;
 
   const boostNote = multiplier > 1 ? ` (boost ×${multiplier.toFixed(2)})` : '';
   const currencyNote = currencyPaid > 0 ? ` +${currencyPaid} currency` : '';

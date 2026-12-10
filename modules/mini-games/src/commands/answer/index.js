@@ -1,6 +1,6 @@
 import { data, takaro, TakaroUserError, checkPermission } from '@takaro/helpers';
 import {
-  getVariable, checkBanAndCap, awardPoints, clearActiveRound, normaliseAnswer, recordPlay, takeRoundSlot,
+  getActiveRoundRow, deleteRowById, checkBanAndCap, awardPoints, normaliseAnswer, recordPlay, takeRoundSlot,
 } from './mini-games-helpers.js';
 
 async function main() {
@@ -13,7 +13,8 @@ async function main() {
   const moduleId = mod.moduleId;
   const config = mod.userConfig;
 
-  const round = await getVariable(gameServerId, moduleId, 'minigames_active_round');
+  const row = await getActiveRoundRow(gameServerId, moduleId);
+  const round = row?.round;
   if (!round) {
     throw new TakaroUserError('There is no active live round right now. Wait for the next one!');
   }
@@ -63,8 +64,9 @@ async function main() {
     throw new TakaroUserError('Too late, this round was just won or closed.');
   }
 
-  // Winner — award points first so a transient API failure doesn't leave the player
-  // with a cleared round but no points
+  // We won the gate: end exactly this round (by row id, never a newer one), then pay.
+  await deleteRowById(row.id);
+
   const pointsMap = {
     trivia: config.pointsTriviaWin,
     scramble: config.pointsScrambleWin,
@@ -72,13 +74,15 @@ async function main() {
   };
   const basePoints = pointsMap[game] ?? 40;
 
-  await recordPlay(gameServerId, moduleId, pog.playerId, game);
-  const { actualPoints, multiplier, currencyPaid, cappedByDaily, clippedByDaily } = await awardPoints({
-    gameServerId, moduleId, pog, game, points: basePoints, config, playerName: player.name,
-  });
-
-  // Clear round AFTER awarding — if award fails, round stays active
-  await clearActiveRound(gameServerId, moduleId);
+  let award;
+  try {
+    await recordPlay(gameServerId, moduleId, pog.playerId, game);
+    award = await awardPoints({ gameServerId, moduleId, pog, game, points: basePoints, config, playerName: player.name });
+  } catch (err) {
+    console.error(`miniGames answer: CHECK BY HAND: ${player.name} (${pog.playerId}) won ${game} but saving ${basePoints} points failed: ${err?.message ?? err}`);
+    throw new TakaroUserError('You won, but your points could not be saved. Please tell an admin.');
+  }
+  const { actualPoints, multiplier, currencyPaid, cappedByDaily, clippedByDaily } = award;
 
   const boostNote = multiplier > 1 ? ` (boost ×${multiplier.toFixed(2)})` : '';
   const currencyNote = currencyPaid > 0 ? ` +${currencyPaid} currency` : '';

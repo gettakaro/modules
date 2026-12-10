@@ -1,6 +1,6 @@
 import { data, takaro } from '@takaro/helpers';
 import {
-  getActiveRoundRow, deleteRowById, takeRoundSlot, payOwed, STUCK_ROUND_GRACE_MS, isPartyGame, roundDeadline, settlePartyRound,
+  getActiveRoundRow, deleteRowById, takeRoundSlot, payOwed, finishLeftoverPayouts, STUCK_ROUND_GRACE_MS, isPartyGame, roundDeadline, settlePartyRound,
 } from './mini-games-helpers.js';
 
 async function main() {
@@ -12,6 +12,11 @@ async function main() {
     await payOwed(gameServerId, moduleId);
   } catch (err) {
     console.error(`miniGames closeLiveRound: owed payouts not settled: ${err?.message ?? err}`);
+  }
+  try {
+    await finishLeftoverPayouts(gameServerId, moduleId, config);
+  } catch (err) {
+    console.error(`miniGames closeLiveRound: leftover party payouts not finished: ${err?.message ?? err}`);
   }
 
   const row = await getActiveRoundRow(gameServerId, moduleId);
