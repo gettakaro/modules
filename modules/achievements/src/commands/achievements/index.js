@@ -67,14 +67,21 @@ async function names(playerIds) {
 }
 
 async function showTop(ctx, t) {
-  const ranked = await ranking(ctx);
+  // Points rows of offline players can be stale after a config change: the best candidates are
+  // recomputed from their unlocks and the current config, then sorted again.
+  const raw = await ranking(ctx);
+  const cand = raw.slice(0, ctx.cfg.leaderboardSize * 3);
+  const mineRaw = raw.find((r) => r.playerId === data.pog.playerId);
+  if (mineRaw && !cand.includes(mineRaw)) cand.push(mineRaw);
+  const unlocks = await unlocksOf(ctx, cand.map((r) => r.playerId));
+  for (const r of cand) r.points = pointsOf(ctx.cfg, unlocks.get(r.playerId) ?? new Set());
+  const ranked = [...cand.filter((r) => r.points > 0).sort((x, y) => y.points - x.points || (x.playerId < y.playerId ? -1 : 1)), ...raw.slice(cand.length).filter((r) => r !== mineRaw)];
   if (!ranked.length) {
     await pm(`Nobody has achievement points yet. Type ${t.prefix}achievements to see your next goals.`);
     return;
   }
   const top = ranked.slice(0, ctx.cfg.leaderboardSize);
   const nameOf = await names(top.map((r) => r.playerId));
-  const unlocks = await unlocksOf(ctx, top.map((r) => r.playerId));
   await pm('Top achievers:');
   for (const [i, r] of top.entries()) {
     const mine = unlocks.get(r.playerId) ?? new Set();

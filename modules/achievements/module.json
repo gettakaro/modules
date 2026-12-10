@@ -324,7 +324,7 @@
           "module",
           "reward"
         ],
-        "description": "Which Takaro currency sources count toward currencyEarned. It is net: money these sources take back (bank deposits, game stakes, module purchases) and money sent to other players is subtracted, so moving money around never unlocks anything. Default: modules and rewards. Transfers received, admin grants and shop refunds do not count. This module's own rewards never count."
+        "description": "Which Takaro currency sources count toward currencyEarned. It is net: money these sources take back (bank deposits, game stakes, module purchases) and money sent to other players is subtracted, so moving money around never unlocks anything. Default: modules and rewards. Transfers received, admin grants and shop refunds do not count. This module's own rewards never count. Transfers are detected by source 'transfer' or a reason with the word transfer (economyUtils). Modules that move money between players without either (e.g. marriage, rob-and-crime) cannot be told apart and count for the receiver: keep currencyEarned rewards modest."
       },
       "broadcastUnlocks": {
         "type": "boolean",

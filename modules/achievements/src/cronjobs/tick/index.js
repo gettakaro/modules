@@ -15,20 +15,29 @@ import {
 
 const BATCH = 8;
 
-async function tickPlayer(ctx, pog, minutes) {
+async function step(name, pog, fn) {
   try {
-    await addStat(ctx, pog.playerId, 'playtimeMinutes', minutes, { pog });
-    let parsed = parseRows(await playerRows(ctx, pog.playerId));
-    if (await countDay(ctx, pog.playerId, parsed, pog)) parsed = parseRows(await playerRows(ctx, pog.playerId));
-    const swept = await sweep(ctx, pog.playerId, parsed, pog);
-    if (swept.includes('won')) parsed = parseRows(await playerRows(ctx, pog.playerId));
-    // Rows saved in this run were just tried: they wait for the next tick.
-    const due = parsed.due.filter((row) => !ctx.savedDue.has(String(row.key)));
-    if (due.length) await deliverDue(ctx, pog.playerId, due, pog);
-    await healPoints(ctx, pog.playerId, parsed);
+    return await fn();
   } catch (err) {
-    console.error(`achievements: tick failed for ${pog.playerId}: ${err?.message ?? err}`);
+    console.error(`achievements: tick ${name} failed for ${pog.playerId}: ${err?.message ?? err}`);
+    return undefined;
   }
+}
+
+/** Each step on its own: one failing step never blocks saved rewards or the points repair. */
+async function tickPlayer(ctx, pog, minutes) {
+  const id = pog.playerId;
+  await step('playtime', pog, () => addStat(ctx, id, 'playtimeMinutes', minutes, { pog }));
+  const load = () => step('read', pog, async () => parseRows(await playerRows(ctx, id)));
+  let parsed = await load();
+  if (!parsed) return;
+  if (await step('day', pog, () => countDay(ctx, id, parsed, pog))) parsed = (await load()) ?? parsed;
+  const swept = (await step('sweep', pog, () => sweep(ctx, id, parsed, pog))) ?? [];
+  if (swept.includes('won')) parsed = (await load()) ?? parsed;
+  // Rows saved in this run were just tried: they wait for the next tick.
+  const due = parsed.due.filter((row) => !ctx.savedDue.has(String(row.key)));
+  if (due.length) await step('deliver', pog, () => deliverDue(ctx, id, due, pog));
+  await step('points', pog, () => healPoints(ctx, id, parsed));
 }
 
 async function main() {

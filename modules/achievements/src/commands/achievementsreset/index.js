@@ -1,9 +1,9 @@
 import { data, takaro, checkPermission, TakaroUserError } from '@takaro/helpers';
-import { createContext, playerRows, playerName, STAT_PREFIX, UNLOCK_PREFIX, LASTDAY_KEY, POINTS_KEY } from './ach-helpers.js';
+import { createContext, playerRows, playerName, STAT_PREFIX, UNLOCK_PREFIX, LASTDAY_KEY, POINTS_KEY, MANAGE_PERMISSION } from './ach-helpers.js';
 
 async function main() {
   const { pog, arguments: args } = data;
-  if (!checkPermission(pog, 'ACHIEVEMENTS_MANAGE')) {
+  if (!checkPermission(pog, MANAGE_PERMISSION)) {
     throw new TakaroUserError('You do not have permission to reset achievements.');
   }
   const target = args?.player;

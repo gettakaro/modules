@@ -13,7 +13,7 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "edf948eb10dd3b5ee7b79ec484ecbbb18a66e5d33bde6eac1e878248696784de",
+          "sha256": "4d60d2fc1e34ede1241aea4177eb046935dc3e2cb99ca714b4f8bc1f8665adfc",
           "requiredCapabilities": [
             "chat.send",
             "items.give"

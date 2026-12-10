@@ -720,6 +720,89 @@ const tests = [
   }),
 
   createModuleTest({
+    name: 'player transfers (economyUtils reason, no source) never count as earned; the sender loses them',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    userConfig: SMALL,
+    now: NOW,
+    test: async function () {
+      ok(await this.runHook('on-currency-added', { eventData: { amount: 5000, reason: 'Player transfer' } }));
+      expect(stat(this, this.player.id, 'currencyEarned')).to.equal(0);
+      ok(await this.runHook('on-currency-deducted', { eventData: { amount: 700, reason: 'Player transfer' } }));
+      expect(stat(this, this.player.id, 'currencyEarned')).to.equal(-700);
+    },
+  }),
+
+  createModuleTest({
+    name: 'default config (no currencyEarned tiers) stores nothing for currency events',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    now: NOW,
+    test: async function () {
+      ok(await this.runHook('on-currency-added', { eventData: { amount: 500, source: 'module' } }));
+      ok(await this.runHook('on-currency-deducted', { eventData: { amount: 100, source: 'module' } }));
+      expect(rowsLike(this, 'ach_')).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a refused unlock gate pays nothing, sends no PM, and the next tick retries',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    userConfig: SMALL,
+    now: NOW,
+    setup: function () {
+      seedStat(this, this.player.id, 'kills', 2);
+      this.client.stubs.variable.variableControllerIncrement!.onSecondCall().rejects(refused('Request failed with status code 400'));
+    },
+    test: async function () {
+      ok(await kill(this));
+      expect(this.pms()).to.deep.equal([]);
+      expect(unlocked(this, this.player.id)).to.deep.equal([]);
+      ok(await this.runCronJob('tick'));
+      expect(unlocked(this, this.player.id)).to.include('k1');
+      expect(this.currency.balanceOf(this.player.id)).to.equal(180);
+    },
+  }),
+
+  createModuleTest({
+    name: 'leaderboard recomputes stale points of offline players from the current config',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    userConfig: SMALL,
+    now: NOW,
+    otherPlayers: [{ name: 'Alice' }],
+    setup: function () {
+      const alice = this.otherPlayers[0]!.player.id;
+      seedUnlock(this, alice, 'k1');
+      seedPoints(this, alice, 500); // stale: k1 is worth 10 now
+      seedUnlock(this, this.player.id, 'k2');
+      seedPoints(this, this.player.id, 25);
+    },
+    test: async function () {
+      ok(await this.runCommand('achievements', { view: 'top' }));
+      expect(this.pms()[1]).to.match(/^1\. .* \[Hunter\] - 25 pts, 1 unlocked$/);
+      expect(this.pms()[2]).to.equal('2. Alice - 10 pts, 1 unlocked');
+    },
+  }),
+
+  createModuleTest({
+    name: 'owed money of a player who is gone is kept and costs one call',
+    module: MODULE,
+    settings: ECONOMY_ON,
+    userConfig: SMALL,
+    now: NOW,
+    setup: function () {
+      this.variables.insert({ key: 'ach_owed', value: '100', gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: 'gone-player' });
+    },
+    test: async function () {
+      ok(await this.runCronJob('tick'));
+      expect(owed(this, 'gone-player')).to.equal(100);
+      expect(this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.calledWithMatch(this.gameServerId, 'gone-player')).to.be.false;
+    },
+  }),
+
+  createModuleTest({
     name: 'default config is valid and has Bronze/Silver/Gold for every stat but currency earned',
     module: MODULE,
     settings: ECONOMY_ON,

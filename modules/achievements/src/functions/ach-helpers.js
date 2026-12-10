@@ -262,6 +262,19 @@ export function parseRows(rows) {
   return { stats, unlocked, owed, points: pointsRow ? rowInt(pointsRow) : 0, pointsRow, lastDay, due, latestUnlockMs };
 }
 
+/** True when the config has an achievement on this stat (opt-in stats are only counted then). */
+export function statInUse(cfg, stat) {
+  return cfg.achievements.some((a) => a.stat === stat);
+}
+
+/**
+ * Money moved between players never counts as earned. Takaro marks some transfers with source
+ * 'transfer'; economyUtils' transfer sends reason 'Player transfer' with no source.
+ */
+export function isTransfer(eventData) {
+  return eventData?.source === 'transfer' || /\btransfer\b/i.test(String(eventData?.reason ?? ''));
+}
+
 /** Points of the unlocked achievements still in the config. */
 export function pointsOf(cfg, unlocked) {
   return cfg.achievements.reduce((sum, a) => sum + (unlocked.has(a.id) ? a.points : 0), 0);
@@ -410,6 +423,11 @@ export async function unlock(ctx, playerId, a, pog) {
   try {
     won = await gate(ctx, `${UNLOCK_PREFIX}${a.id}`, playerId);
   } catch (err) {
+    if (wasRefused(err)) {
+      // Nothing happened (e.g. variable limit): the next event or tick tries again. No PM spam.
+      console.log(`achievements: unlock gate ${a.id} for ${playerId} refused, will retry: ${errText(err)}`);
+      return 'refused';
+    }
     // The add may have landed: never pay on an unclear gate. If it did land, the reward stays unpaid.
     console.error(`achievements: UNPAID? unlock gate ${a.id} for ${playerId} gave no clear answer, nothing paid, check by hand: ${errText(err)}`);
     await pmTo(ctx, pog?.gameId, `Achievement ${a.name}: something went wrong while unlocking it. If it shows as unlocked without a reward, ask an admin.`);
@@ -635,6 +653,13 @@ export async function payOwed(ctx) {
   for (const row of await rowsWithKey(ctx, OWED_KEY)) {
     const amount = rowInt(row);
     if (!row.playerId || amount <= 0) continue;
+    try {
+      await getPog(ctx, row.playerId);
+    } catch (err) {
+      // Gone from this server (404) or unreadable: kept for when they come back, one call per tick.
+      console.log(`achievements: owed ${amount} for ${row.playerId} waits, player not loadable: ${errText(err)}`);
+      continue;
+    }
     let after;
     try {
       after = (await increment(ctx, OWED_KEY, -amount, row.playerId)).value;
