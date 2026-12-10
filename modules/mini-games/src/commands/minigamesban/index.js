@@ -34,7 +34,7 @@ async function main() {
   }
 
   await setVariable(gameServerId, moduleId, `minigames_ban:${target.id}`, banData);
-  await pog.pm(`🔨 ${target.name} has been banned from mini-games ${description}.`);
+  await pog.pm(`${target.name} has been banned from mini-games ${description}.`);
 }
 
 await main();

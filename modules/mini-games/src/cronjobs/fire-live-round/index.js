@@ -1,6 +1,6 @@
 import { data, takaro } from '@takaro/helpers';
 import {
-  getVariable, setVariable, getActiveRound, buildAndFireLiveRound,
+  getVariable, setVariable, getActiveRound, fireAnyLiveRound,
 } from './mini-games-helpers.js';
 
 async function main() {
@@ -38,7 +38,7 @@ async function main() {
     return;
   }
 
-  const round = await buildAndFireLiveRound(gameServerId, moduleId, config, null);
+  const round = await fireAnyLiveRound(gameServerId, moduleId, config, null);
   if (!round) {
     console.log('miniGames fireLiveRound: no game could be fired (empty bank or all disabled)');
     return;

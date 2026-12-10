@@ -1,5 +1,7 @@
 import { data, takaro, checkPermission } from '@takaro/helpers';
-import { getActiveRound, clearActiveRound, awardPoints, recordPlay, findPogByPlayerId, checkBanAndCap } from './mini-games-helpers.js';
+import {
+  getActiveRoundRow, deleteRowById, awardPoints, recordPlay, findPogByPlayerId, checkBanAndCap, takeRoundSlot, handlePartyChat,
+} from './mini-games-helpers.js';
 
 async function main() {
   const { gameServerId, eventData, player, module: mod } = data;
@@ -12,8 +14,15 @@ async function main() {
   const moduleId = mod.moduleId;
   const config = mod.userConfig;
 
-  const round = await getActiveRound(gameServerId, moduleId);
-  if (!round || round.game !== 'reactionrace') return;
+  const row = await getActiveRoundRow(gameServerId, moduleId);
+  const round = row?.round;
+  if (!round) return;
+
+  if (round.game === 'wordchain' || round.game === 'counting') {
+    await handlePartyChat({ gameServerId, moduleId, config, player, msg: eventData?.msg, row });
+    return;
+  }
+  if (round.game !== 'reactionrace') return;
 
   // Check if expired
   if (round.expiresAt && new Date(round.expiresAt) < new Date()) return;
@@ -23,7 +32,7 @@ async function main() {
 
   if (msg !== token) return;
 
-  // Potential winner — validate eligibility BEFORE clearing so a banned player
+  // Potential winner — validate eligibility BEFORE claiming so a banned player
   // cannot grief the round (it stays active for someone else to win).
   const pog = await findPogByPlayerId(gameServerId, player.id);
   if (!pog) {
@@ -46,37 +55,35 @@ async function main() {
     return;
   }
 
-  // Re-read the round immediately before clearing to narrow the concurrent-winner race.
-  // The first eligible writer to find the round still active and delete it wins.
-  // A concurrent winner will also attempt clearActiveRound (a no-op delete) then call
-  // awardPoints — the plan acknowledges this as an acceptable known limitation.
-  const roundStillActive = await getActiveRound(gameServerId, moduleId);
-  // Compare startedAt (unique timestamp) rather than answer (only 5 tokens, 20% reuse chance).
-  // If the token happens to match a brand-new round, we don't want to credit this stale handler.
-  if (!roundStillActive || roundStillActive.game !== 'reactionrace' || roundStillActive.startedAt !== round.startedAt) {
-    // Another player already claimed this round, or a new round started
+  // Atomic win gate: of several players typing the token at once, exactly one wins and is paid.
+  if (!(await takeRoundSlot(gameServerId, moduleId, round, 1))) return;
+
+  // End exactly this round (by row id, never a newer one), then pay.
+  await deleteRowById(row.id);
+
+  let award;
+  try {
+    await recordPlay(gameServerId, moduleId, pog.playerId, 'reactionrace');
+    award = await awardPoints({
+      gameServerId, moduleId, pog, game: 'reactionrace', points: config.pointsReactionRaceWin ?? 20, config,
+      playerName: player.name,
+    });
+  } catch (err) {
+    console.error(`miniGames onChatMessage: CHECK BY HAND: ${player.name} (${pog.playerId}) won reactionrace but saving points failed: ${err?.message ?? err}`);
     return;
   }
+  const { actualPoints, multiplier, currencyPaid, cappedByDaily, clippedByDaily } = award;
 
-  // Clear the round — first writer wins the race
-  await clearActiveRound(gameServerId, moduleId);
-
-  await recordPlay(gameServerId, moduleId, pog.playerId, 'reactionrace');
-  const { actualPoints, multiplier, currencyPaid, cappedByDaily, clippedByDaily } = await awardPoints({
-    gameServerId, moduleId, pog, game: 'reactionrace', points: config.pointsReactionRaceWin ?? 20, config,
-    playerName: player.name,
-  });
-
-  const boostNote = multiplier > 1 ? ` (boost ×${multiplier.toFixed(2)})` : '';
+  const boostNote = multiplier > 1 ? ` (boost x${multiplier.toFixed(2)})` : '';
   const currencyNote = currencyPaid > 0 ? ` +${currencyPaid} currency` : '';
   const capNote = cappedByDaily
-    ? ' Daily point cap reached — no points awarded.'
+    ? ' Daily point cap reached - no points awarded.'
     : clippedByDaily
       ? ` Daily cap clipped reward to ${actualPoints} points.`
       : '';
 
   await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-    message: `⚡ FIRST! @${player.name} snapped ${round.prompt}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`,
+    message: `FIRST! @${player.name} snapped ${round.prompt}. +${actualPoints} points${boostNote}${currencyNote}.${capNote}`,
     opts: {},
   });
 }

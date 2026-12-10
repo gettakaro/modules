@@ -66,11 +66,19 @@ async function main() {
     .filter(e => e.value > 0)
     .sort((a, b) => b.value - a.value);
 
+  const byGamePoints = (game) => entries
+    .map(e => ({ name: nameMap[e.playerId] ?? e.playerId, value: e.stats.perGame?.[game]?.points ?? 0 }))
+    .filter(e => e.value > 0)
+    .sort((a, b) => b.value - a.value);
+
   const cache = {
     topPoints: topN(byPoints, 10),
     topWordle: topN(byWordle, 10),
     topHangman: topN(byHangman, 10),
     topStreak: topN(byStreak, 10),
+    topWordchain: topN(byGamePoints('wordchain'), 10),
+    topCounting: topN(byGamePoints('counting'), 10),
+    topHotpotato: topN(byGamePoints('hotpotato'), 10),
     refreshedAt: new Date().toISOString(),
   };
 

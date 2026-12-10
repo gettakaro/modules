@@ -25,11 +25,11 @@ async function main() {
   ]);
 
   function statusLabel(session, available, maxGuesses) {
-    if (!available) return '❌ not available';
-    if (!session) return '🔵 not started';
-    if (session.solved) return '✅ solved';
-    if (session.guesses?.length >= maxGuesses || session.wrongCount >= maxGuesses) return '❌ failed';
-    return '🔄 in progress';
+    if (!available) return 'not available';
+    if (!session) return 'not started';
+    if (session.solved) return 'solved';
+    if (session.guesses?.length >= maxGuesses || session.wrongCount >= maxGuesses) return 'failed';
+    return 'in progress';
   }
 
   const wordleAvail = puzzle && puzzle.date === today && !!puzzle.wordle;
@@ -37,14 +37,14 @@ async function main() {
   const hotcoldAvail = puzzle && puzzle.date === today && puzzle.hotcold !== undefined && puzzle.hotcold !== null;
 
   const lines = [
-    `🗓️ Today's Puzzles (${today})`,
-    `  🟩 Wordle:   ${statusLabel(wordleSession, wordleAvail, 6)}`,
-    `  🎪 Hangman:  ${statusLabel(hangmanSession, hangmanAvail, 6)}`,
-    `  🌡️ Hot/Cold: ${statusLabel(hotcoldSession, hotcoldAvail, 8)}`,
-    `⏰ Rollover in: ${hoursLeft}h ${minsLeft}m`,
+    `Today's Puzzles (${today})`,
+    `Wordle: ${statusLabel(wordleSession, wordleAvail, 6)}`,
+    `Hangman: ${statusLabel(hangmanSession, hangmanAvail, 6)}`,
+    `Hot/Cold: ${statusLabel(hotcoldSession, hotcoldAvail, 8)}`,
+    `Rollover in: ${hoursLeft}h ${minsLeft}m`,
   ];
 
-  await pog.pm(lines.join('\n'));
+  for (const line of lines.filter((l) => l.trim())) await pog.pm(line.trim());
 }
 
 await main();

@@ -20,7 +20,7 @@ async function main() {
   }
 
   await deleteVariable(gameServerId, moduleId, `minigames_ban:${target.id}`);
-  await pog.pm(`✅ ${target.name} has been unbanned from mini-games.`);
+  await pog.pm(`${target.name} has been unbanned from mini-games.`);
 }
 
 await main();

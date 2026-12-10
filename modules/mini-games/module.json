@@ -1,107 +1,282 @@
 {
   "name": "mini-games",
   "author": "Takaro",
-  "description": "Unified mini-games module with daily puzzles (Wordle, Hangman, Hot/Cold) and live chat rounds (Trivia, Scramble, Math race, Reaction race). Skill-based, point-scoring, optional currency rewards, boost tiers, cross-game leaderboards. Trivia rounds fetch questions from the public Open Trivia Database (https://opentdb.com) when `triviaQuestionSource` is `api` (the default), so the module makes outbound HTTPS requests to opentdb.com from Takaro; on failure it falls back to the custom bank.",
-  "version": "1.0.0",
-  "supportedGames": ["all"],
-
+  "description": "Daily puzzles (Wordle, Hangman, Hot/Cold), live chat rounds (Trivia, Scramble, Math race, Reaction race) and party rounds (Word chain, Counting, Hot potato; off by default). Skill-based points, optional currency rewards, boost tiers, cross-game leaderboards. Trivia fetches questions from opentdb.com when triviaQuestionSource is 'api' (the default) and falls back to the custom bank.",
+  "version": "1.1.0",
+  "supportedGames": [
+    "all"
+  ],
   "config": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",
     "properties": {
       "liveRoundIntervalMinutes": {
+        "title": "Minutes between live rounds",
         "type": "number",
         "default": 30,
         "minimum": 5,
         "description": "Minimum minutes between automatic live rounds."
       },
       "minPlayersForLiveRound": {
+        "title": "Min online players for a live round",
         "type": "number",
         "default": 2,
         "minimum": 1,
         "description": "Minimum online players required to fire a live round."
       },
       "liveRoundAnswerWindowSec": {
+        "title": "Answer window (seconds)",
         "type": "number",
         "default": 60,
         "minimum": 15,
         "description": "How long players have to answer a live round."
       },
       "pointsToCurrencyRate": {
+        "title": "Currency per point",
         "type": "number",
         "default": 0,
         "description": "Currency paid per point. 0 disables currency rewards."
       },
       "dailyPointsCapPerPlayer": {
+        "title": "Daily points cap per player",
         "type": "number",
         "default": 0,
         "description": "Max points per UTC day per player. 0 = unlimited."
       },
       "bigScoreThreshold": {
+        "title": "Big score announcement threshold",
         "type": "number",
         "default": 500,
         "description": "Scores at/above this emit a chat announcement."
       },
       "pointsWordleBase": {
+        "title": "Wordle base points",
         "type": "number",
         "default": 100
       },
       "pointsHangmanBase": {
+        "title": "Hangman base points",
         "type": "number",
         "default": 80
       },
       "pointsHotColdBase": {
+        "title": "Hot/Cold base points",
         "type": "number",
         "default": 60
       },
       "pointsTriviaWin": {
+        "title": "Trivia win points",
         "type": "number",
         "default": 40
       },
       "pointsScrambleWin": {
+        "title": "Scramble win points",
         "type": "number",
         "default": 40
       },
       "pointsMathRaceWin": {
+        "title": "Math race win points",
         "type": "number",
         "default": 40
       },
       "pointsReactionRaceWin": {
+        "title": "Reaction race win points",
         "type": "number",
         "default": 20
       },
       "triviaQuestionSource": {
+        "title": "Trivia question source",
         "type": "string",
-        "enum": ["api", "custom"],
+        "enum": [
+          "api",
+          "custom"
+        ],
         "default": "api",
         "description": "Trivia source. 'api' fetches from Open Trivia DB; falls back to custom bank on failure."
       },
       "triviaApiCategory": {
+        "title": "Trivia categories (OpenTDB)",
         "type": "array",
-        "default": ["any"],
-        "items": { "type": "string" },
+        "default": [
+          "any"
+        ],
+        "items": {
+          "type": "string"
+        },
         "description": "OpenTDB category keys. ['any'] = no filter. Multiple = random pick per round."
       },
       "triviaApiDifficulty": {
+        "title": "Trivia difficulty",
         "type": "string",
-        "enum": ["any", "easy", "medium", "hard"],
+        "enum": [
+          "any",
+          "easy",
+          "medium",
+          "hard"
+        ],
         "default": "any"
       },
       "triviaApiType": {
+        "title": "Trivia question type",
         "type": "string",
-        "enum": ["any", "multiple", "boolean"],
+        "enum": [
+          "any",
+          "multiple",
+          "boolean"
+        ],
         "default": "any"
       },
+      "partyRoundMaxMinutes": {
+        "title": "Party round max length (minutes)",
+        "type": "integer",
+        "default": 10,
+        "minimum": 2,
+        "maximum": 60,
+        "description": "Word chain and counting rounds end after this many minutes at the latest."
+      },
+      "partyIdleTimeoutSec": {
+        "title": "Party round idle timeout (seconds)",
+        "type": "integer",
+        "default": 60,
+        "minimum": 15,
+        "maximum": 600,
+        "description": "Word chain and counting end when nobody plays for this long. Checked on every chat line and once a minute."
+      },
+      "pointsWordChainWord": {
+        "title": "Word chain points per word",
+        "type": "integer",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 1000,
+        "description": "Points for each valid word. Paid when the chain ends."
+      },
+      "pointsWordChainLastBonus": {
+        "title": "Word chain last-word bonus",
+        "type": "integer",
+        "default": 25,
+        "minimum": 0,
+        "maximum": 10000,
+        "description": "Extra points for the player who played the last valid word."
+      },
+      "wordChainMinLength": {
+        "title": "Word chain minimum word length",
+        "type": "integer",
+        "default": 3,
+        "minimum": 2,
+        "maximum": 15,
+        "description": "Shorter words are refused."
+      },
+      "wordChainUseWordList": {
+        "title": "Word chain: only words from the word list",
+        "type": "boolean",
+        "default": false,
+        "description": "When on and the minigames_content_wordlist variable has words, only those words count. Off = any word of letters only."
+      },
+      "pointsCountingNumber": {
+        "title": "Counting points per number",
+        "type": "integer",
+        "default": 2,
+        "minimum": 0,
+        "maximum": 1000,
+        "description": "Points for each correct number. Paid when the chain ends."
+      },
+      "pointsHotPotatoPass": {
+        "title": "Hot potato points per pass",
+        "type": "integer",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 1000,
+        "description": "Points for passing the potato on. Passing it straight back scores nothing."
+      },
+      "hotPotatoMaxPaidPasses": {
+        "title": "Hot potato scoring passes per player",
+        "type": "integer",
+        "default": 3,
+        "minimum": 0,
+        "maximum": 100,
+        "description": "Max passes per player per round that score points."
+      },
+      "hotPotatoPenalty": {
+        "title": "Hot potato penalty (points)",
+        "type": "integer",
+        "default": 30,
+        "minimum": 0,
+        "maximum": 100000,
+        "description": "Points the holder loses when it blows (lifetime points, never below 0). Currency is never taken."
+      },
+      "hotPotatoFuseMinSec": {
+        "title": "Hot potato fuse min (seconds)",
+        "type": "integer",
+        "default": 45,
+        "minimum": 15,
+        "maximum": 1800,
+        "description": "Shortest random fuse."
+      },
+      "hotPotatoFuseMaxSec": {
+        "title": "Hot potato fuse max (seconds)",
+        "type": "integer",
+        "default": 150,
+        "minimum": 15,
+        "maximum": 1800,
+        "description": "Longest random fuse. A potato nobody touches blows at the next minute tick after the fuse."
+      },
       "games": {
+        "title": "Enabled games",
         "type": "object",
         "properties": {
-          "wordle":       { "type": "boolean", "default": true },
-          "hangman":      { "type": "boolean", "default": true },
-          "hotcold":      { "type": "boolean", "default": true },
-          "trivia":       { "type": "boolean", "default": true },
-          "scramble":     { "type": "boolean", "default": true },
-          "mathrace":     { "type": "boolean", "default": true },
-          "reactionrace": { "type": "boolean", "default": true }
+          "wordle": {
+            "title": "Wordle",
+            "type": "boolean",
+            "default": true
+          },
+          "hangman": {
+            "title": "Hangman",
+            "type": "boolean",
+            "default": true
+          },
+          "hotcold": {
+            "title": "Hot/Cold",
+            "type": "boolean",
+            "default": true
+          },
+          "trivia": {
+            "title": "Trivia",
+            "type": "boolean",
+            "default": true
+          },
+          "scramble": {
+            "title": "Scramble",
+            "type": "boolean",
+            "default": true
+          },
+          "mathrace": {
+            "title": "Math race",
+            "type": "boolean",
+            "default": true
+          },
+          "reactionrace": {
+            "title": "Reaction race",
+            "type": "boolean",
+            "default": true
+          },
+          "wordchain": {
+            "title": "Word chain (party round)",
+            "type": "boolean",
+            "default": false,
+            "description": "Players type words in chat; each starts with the last letter of the previous word. Off by default."
+          },
+          "counting": {
+            "title": "Counting (party round)",
+            "type": "boolean",
+            "default": false,
+            "description": "Players count up together in chat; a wrong number breaks the chain. Off by default."
+          },
+          "hotpotato": {
+            "title": "Hot potato (party round)",
+            "type": "boolean",
+            "default": false,
+            "description": "Players pass a potato with /potato; the holder when it blows loses points. Off by default."
+          }
         },
         "default": {
           "wordle": true,
@@ -110,16 +285,17 @@
           "trivia": true,
           "scramble": true,
           "mathrace": true,
-          "reactionrace": true
+          "reactionrace": true,
+          "wordchain": false,
+          "counting": false,
+          "hotpotato": false
         }
       }
     },
     "required": [],
     "additionalProperties": false
   },
-
   "uiSchema": {},
-
   "permissions": [
     {
       "permission": "MINIGAMES_PLAY",
@@ -140,12 +316,11 @@
       "canHaveCount": false
     }
   ],
-
   "commands": {
     "minigames": {
       "trigger": "minigames",
       "description": "Help and overview for mini-games.",
-      "helpText": "Usage: /minigames [game] — Show help for all games or a specific game.",
+      "helpText": "Usage: /minigames [game] - Show help for all games or a specific game.",
       "function": "src/commands/minigames/index.js",
       "arguments": [
         {
@@ -160,7 +335,7 @@
     "wordle": {
       "trigger": "wordle",
       "description": "Daily 5-letter word puzzle.",
-      "helpText": "Usage: /wordle [guess] — No arg shows today's attempts; with 5-letter guess submits a guess.",
+      "helpText": "Usage: /wordle [guess] - No arg shows today's attempts; with 5-letter guess submits a guess.",
       "function": "src/commands/wordle/index.js",
       "arguments": [
         {
@@ -175,7 +350,7 @@
     "hangman": {
       "trigger": "hangman",
       "description": "Daily hangman puzzle.",
-      "helpText": "Usage: /hangman [letter|word] — No arg shows board; letter guesses a letter; full word attempts solve.",
+      "helpText": "Usage: /hangman [letter|word] - No arg shows board; letter guesses a letter; full word attempts solve.",
       "function": "src/commands/hangman/index.js",
       "arguments": [
         {
@@ -190,7 +365,7 @@
     "hotcold": {
       "trigger": "hotcold",
       "description": "Daily hot/cold number guessing game.",
-      "helpText": "Usage: /hotcold [number] — No arg shows attempts; number 1-1000 submits a guess.",
+      "helpText": "Usage: /hotcold [number] - No arg shows attempts; number 1-1000 submits a guess.",
       "function": "src/commands/hotcold/index.js",
       "arguments": [
         {
@@ -205,7 +380,7 @@
     "answer": {
       "trigger": "answer",
       "description": "Answer the currently active live round.",
-      "helpText": "Usage: /answer <response> — Submit your answer to the active live round.",
+      "helpText": "Usage: /answer <response> - Submit your answer to the active live round.",
       "function": "src/commands/answer/index.js",
       "arguments": [
         {
@@ -216,10 +391,25 @@
         }
       ]
     },
+    "potato": {
+      "trigger": "potato",
+      "description": "Hot potato: see who holds it, or pass it on.",
+      "helpText": "Usage: /potato [player] - No arg shows who holds the potato; the holder passes it to an online player.",
+      "function": "src/commands/potato/index.js",
+      "arguments": [
+        {
+          "name": "player",
+          "type": "string",
+          "helpText": "Online player to pass the potato to (full name, spaces ok).",
+          "defaultValue": "__status__",
+          "position": 0
+        }
+      ]
+    },
     "minigamestats": {
       "trigger": "minigamestats",
       "description": "View mini-games stats.",
-      "helpText": "Usage: /minigamestats [player] — Show lifetime and current-day stats.",
+      "helpText": "Usage: /minigamestats [player] - Show lifetime and current-day stats.",
       "function": "src/commands/minigamestats/index.js",
       "arguments": [
         {
@@ -234,13 +424,13 @@
     "minigamestop": {
       "trigger": "minigamestop",
       "description": "View mini-games leaderboards.",
-      "helpText": "Usage: /minigamestop <points|wordle|hangman|streak> — Show leaderboard.",
+      "helpText": "Usage: /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato> - Show leaderboard.",
       "function": "src/commands/minigamestop/index.js",
       "arguments": [
         {
           "name": "category",
           "type": "string",
-          "helpText": "Leaderboard category: points, wordle, hangman, or streak.",
+          "helpText": "Leaderboard category: points, wordle, hangman, streak, wordchain, counting or hotpotato.",
           "position": 0
         }
       ]
@@ -248,14 +438,14 @@
     "puzzle": {
       "trigger": "puzzle",
       "description": "Status of today's async puzzles.",
-      "helpText": "Usage: /puzzle — Shows which daily puzzles you've played and time until rollover.",
+      "helpText": "Usage: /puzzle - Shows which daily puzzles you've played and time until rollover.",
       "function": "src/commands/puzzle/index.js",
       "arguments": []
     },
     "minigamesban": {
       "trigger": "minigamesban",
       "description": "Ban a player from mini-games.",
-      "helpText": "Usage: /minigamesban <player> [hours] — Ban permanently (no hours) or temporarily.",
+      "helpText": "Usage: /minigamesban <player> [hours] - Ban permanently (no hours) or temporarily.",
       "function": "src/commands/minigamesban/index.js",
       "arguments": [
         {
@@ -276,7 +466,7 @@
     "minigamesunban": {
       "trigger": "minigamesunban",
       "description": "Unban a player from mini-games.",
-      "helpText": "Usage: /minigamesunban <player> — Remove a mini-games ban.",
+      "helpText": "Usage: /minigamesunban <player> - Remove a mini-games ban.",
       "function": "src/commands/minigamesunban/index.js",
       "arguments": [
         {
@@ -290,7 +480,7 @@
     "minigamesresetstats": {
       "trigger": "minigamesresetstats",
       "description": "Reset a player's mini-games stats.",
-      "helpText": "Usage: /minigamesresetstats <player> — Wipe all stats for a player.",
+      "helpText": "Usage: /minigamesresetstats <player> - Wipe all stats for a player.",
       "function": "src/commands/minigamesresetstats/index.js",
       "arguments": [
         {
@@ -304,20 +494,20 @@
     "minigamesskiproundnow": {
       "trigger": "minigamesskiproundnow",
       "description": "Cancel the current live round.",
-      "helpText": "Usage: /minigamesskiproundnow — Cancel the active live round with no winner.",
+      "helpText": "Usage: /minigamesskiproundnow - Cancel the active live round. Party rounds pay points already earned, no bonus or penalty.",
       "function": "src/commands/minigamesskiproundnow/index.js",
       "arguments": []
     },
     "minigamesfirenow": {
       "trigger": "minigamesfirenow",
       "description": "Fire a live round immediately.",
-      "helpText": "Usage: /minigamesfirenow [game] — Start a live round now, optionally picking the game.",
+      "helpText": "Usage: /minigamesfirenow [game] - Start a live round now, optionally picking the game.",
       "function": "src/commands/minigamesfirenow/index.js",
       "arguments": [
         {
           "name": "game",
           "type": "string",
-          "helpText": "Game to fire (trivia, scramble, mathrace, reactionrace). Random if omitted.",
+          "helpText": "Game to fire (trivia, scramble, mathrace, reactionrace, wordchain, counting, hotpotato). Random if omitted.",
           "position": 0
         }
       ]
@@ -325,16 +515,15 @@
     "minigamesreport": {
       "trigger": "minigamesreport",
       "description": "PM admin with mini-games report.",
-      "helpText": "Usage: /minigamesreport — Send a lifetime stats report (total rounds, points, top 5, per-game breakdown).",
+      "helpText": "Usage: /minigamesreport - Send a lifetime stats report (total rounds, points, top 5, per-game breakdown).",
       "function": "src/commands/minigamesreport/index.js",
       "arguments": []
     }
   },
-
   "hooks": {
     "onChatMessage": {
       "eventType": "chat-message",
-      "description": "Catch raw chat for Reaction race winner detection.",
+      "description": "Reads raw chat for Reaction race, Word chain and Counting rounds.",
       "function": "src/hooks/on-chat-message/index.js"
     },
     "onPlayerDisconnect": {
@@ -343,7 +532,6 @@
       "function": "src/hooks/on-player-disconnect/index.js"
     }
   },
-
   "cronJobs": {
     "rolloverDailyPuzzles": {
       "temporalValue": "0 0 * * *",
@@ -352,12 +540,12 @@
     },
     "fireLiveRound": {
       "temporalValue": "*/5 * * * *",
-      "description": "If enough time elapsed and enough players online, fire a random enabled live game.",
+      "description": "If enough time elapsed and enough players online, fire a random enabled live game or party round.",
       "function": "src/cronjobs/fire-live-round/index.js"
     },
     "closeLiveRound": {
       "temporalValue": "* * * * *",
-      "description": "If active live round has expired with no winner, close it and announce the answer.",
+      "description": "Ends expired live rounds (no winner, idle party chain, exploded potato) and retries failed currency payouts.",
       "function": "src/cronjobs/close-live-round/index.js"
     },
     "refreshLeaderboards": {
@@ -376,7 +564,6 @@
       "function": "src/cronjobs/expire-bans/index.js"
     }
   },
-
   "functions": {
     "mini-games-helpers": {
       "function": "src/functions/mini-games-helpers.js"

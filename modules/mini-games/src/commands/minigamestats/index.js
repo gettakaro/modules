@@ -27,30 +27,28 @@ async function main() {
   const window = await getVariable(gameServerId, moduleId, `minigames_window:${targetPlayerId}:${today}`);
 
   if (!stats) {
-    await pog.pm(`📊 ${targetName} has no mini-games stats yet. Play some games!`);
+    await pog.pm(`${targetName} has no mini-games stats yet. Play some games!`);
     return;
   }
 
   const perGame = stats.perGame ?? {};
   const lines = [
-    `📊 Stats for ${targetName}`,
-    `─────────────────────────────────────`,
+    `Stats for ${targetName}`,
     `Total points: ${stats.totalPoints ?? 0}  |  Games played: ${stats.gamesPlayed ?? 0}`,
     `Today's points: ${window?.earned ?? 0}`,
     `Best score: ${stats.biggestScore?.points ?? 0} pts (${stats.biggestScore?.game ?? 'n/a'})`,
     `Wordle streak: ${stats.streaks?.wordle?.current ?? 0} (best: ${stats.streaks?.wordle?.best ?? 0})`,
-    `─────────────────────────────────────`,
   ];
 
-  const gameOrder = ['wordle', 'hangman', 'hotcold', 'trivia', 'scramble', 'mathrace', 'reactionrace'];
+  const gameOrder = ['wordle', 'hangman', 'hotcold', 'trivia', 'scramble', 'mathrace', 'reactionrace', 'wordchain', 'counting', 'hotpotato'];
   for (const g of gameOrder) {
     const gStats = perGame[g];
     if (gStats) {
-      lines.push(`${g}: ${gStats.wins ?? 0}W / ${gStats.plays ?? 0}P — ${gStats.points ?? 0} pts`);
+      lines.push(`${g}: ${gStats.wins ?? 0}W / ${gStats.plays ?? 0}P - ${gStats.points ?? 0} pts`);
     }
   }
 
-  await pog.pm(lines.join('\n'));
+  for (const line of lines.filter((l) => l.trim())) await pog.pm(line.trim());
 }
 
 await main();
