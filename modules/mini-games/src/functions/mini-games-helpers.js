@@ -444,6 +444,11 @@ function opSymbol(op) {
 // onNoGames: callback(reason) when no game can be started (cronjob logs; command throws).
 // Returns the round object that was written, or null if skipped.
 
+/** One line of plain chat text: no line breaks, no emoji or other characters outside the basic plane. */
+export function chatSafe(text) {
+  return String(text ?? '').replace(/[\u{10000}-\u{10FFFF}\u2600-\u27BF\uFE0F]/gu, '').replace(/\s+/g, ' ').trim();
+}
+
 export function newRoundId() {
   return `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
 }
@@ -566,6 +571,11 @@ export async function buildAndFireLiveRound(gameServerId, moduleId, config, forc
       }
     }
 
+    // Content comes from admins or OpenTDB: keep it one line and free of emoji for 7D2D chat.
+    questionData.question = chatSafe(questionData.question);
+    questionData.answer = chatSafe(questionData.answer);
+    questionData.incorrectAnswers = (questionData.incorrectAnswers ?? []).map(chatSafe);
+
     let displayedOptions = null;
     let announcement;
     if (questionData.type === 'boolean') {
@@ -590,7 +600,9 @@ export async function buildAndFireLiveRound(gameServerId, moduleId, config, forc
       expiresAt,
     };
     await setActiveRound(gameServerId, moduleId, round);
-    for (const line of announcement) await sendBroadcast(gameServerId, line);
+    // The first line must arrive (a round nobody saw is useless): let it throw like the other games.
+    await takaro.gameserver.gameServerControllerSendMessage(gameServerId, { message: announcement[0], opts: {} });
+    for (const line of announcement.slice(1)) await sendBroadcast(gameServerId, line);
   }
 
   return round ?? null;
@@ -630,16 +642,26 @@ export async function takeRoundSlot(gameServerId, moduleId, round, step) {
   return takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(round)}:${step}`, ttl);
 }
 
-// Party step locks live only a few minutes, so a long busy round doesn't pile up lock variables.
-// That is safe because a caller whose read of the round is older than PARTY_MAX_READ_AGE_MS never acts on it:
-// to win an expired lock for step N it would have to have read the round long before that lock was first taken.
-const PARTY_SLOT_TTL_MS = 3 * 60 * 1000;
+// Party step locks expire after 15 minutes instead of outliving the whole round (up to 2 hours), so a
+// long busy round keeps far fewer lock variables around. A lock can only be re-used after it expired, so
+// a caller must never act on a copy of the round that old: callers whose read is over a minute old back
+// off (before and after taking the lock). Reusing an expired lock would need a lock holder to hang for
+// 14+ minutes between taking its lock and writing, far beyond Takaro's function time limit.
+const PARTY_SLOT_TTL_MS = 15 * 60 * 1000;
 const PARTY_MAX_READ_AGE_MS = 60 * 1000;
 
-/** takeRoundSlot for party rounds: short-lived lock, refused when this caller's copy of the round is too old. */
+export function isFreshRead(row) {
+  return Date.now() - (row.readAt ?? 0) <= PARTY_MAX_READ_AGE_MS;
+}
+
+/** takeRoundSlot for party rounds: 15-min lock, refused when this caller's copy of the round is too old. */
 export async function takePartySlot(gameServerId, moduleId, row, step) {
+  if (!isFreshRead(row)) {
+    console.error(`miniGames: ${row.round.game} step ${step} skipped, this caller read the round too long ago`);
+    return false;
+  }
   if (!(await takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(row.round)}:${step}`, PARTY_SLOT_TTL_MS))) return false;
-  if (Date.now() - (row.readAt ?? 0) > PARTY_MAX_READ_AGE_MS) {
+  if (!isFreshRead(row)) {
     console.error(`miniGames: ${row.round.game} step ${step} dropped, this caller read the round too long ago`);
     return false;
   }
@@ -1253,7 +1275,7 @@ export async function settlePartyRound({ gameServerId, moduleId, config, row, re
   const { round } = row;
   if (!slotTaken && !(await takePartySlot(gameServerId, moduleId, row, round.step + 1))) {
     // Someone else holds the next slot. If that caller died, end the round once it is long overdue.
-    if (Date.now() > roundDeadline(round) + STUCK_ROUND_GRACE_MS
+    if (isFreshRead(row) && Date.now() > roundDeadline(round) + STUCK_ROUND_GRACE_MS
       && await takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(round)}:stuck`, 5 * 60 * 1000)) {
       console.error(`miniGames: ${round.game} round ${round.id} stuck past its deadline, ending it and paying what was earned`);
       return finishPartyRound({ gameServerId, moduleId, config, row, reason: 'error', breaker: null });

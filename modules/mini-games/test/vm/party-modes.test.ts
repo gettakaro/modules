@@ -177,7 +177,7 @@ const tests = [
       expect(r.step).to.equal(1);
       expect(Object.keys(r.scores)).to.have.length(1);
       // Party step locks are short-lived, so long rounds don't pile up lock variables.
-      expect(rows(this, 'minigames_slot:r-counting:1')[0]!.expiresAt).to.equal(iso(180));
+      expect(rows(this, 'minigames_slot:r-counting:1')[0]!.expiresAt).to.equal(iso(900));
     },
   }),
 
@@ -650,7 +650,7 @@ const tests = [
       add(`minigames_stats:${this.player.id}`, { totalPoints: 50, gamesPlayed: 3, biggestScore: { points: 40, game: 'trivia', at: null }, perGame: { trivia: { points: 40, plays: 1, wins: 1 }, counting: { points: 10, plays: 1, wins: 5 } }, streaks: { wordle: { current: 1, best: 2 } } });
       add('minigames_content_wordle', { words: ['tiles', 'tiger', 'tried', 'river'] });
       add('minigames_content_wordlist', { words: ['tiles', 'tiger', 'tried', 'river'] });
-      add('minigames_content_trivia', { questions: [{ question: 'Capital of France?', options: ['Paris', 'Rome', 'Oslo'], answerIndex: 0 }] });
+      add('minigames_content_trivia', { questions: [{ question: 'Capital of\nFrance? \u{1F1EB}\u{1F1F7}', options: ['Paris', 'Rome', 'Oslo'], answerIndex: 0 }] });
       add('minigames_leaderboard_cache', { topPoints: [{ name: 'Ann', value: 50 }], topWordle: [], topHangman: [], topStreak: [], refreshedAt: 'now' });
     },
     test: async function () {
@@ -669,7 +669,7 @@ const tests = [
       expect(all.length).to.be.greaterThan(20);
       for (const m of all) {
         expect(m, m).to.not.match(/\n/);
-        expect(m, m).to.not.match(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2190}-\u{21FF}\u{2300}-\u{23FF}─-╿]/u);
+        expect(m, m).to.not.match(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2190}-\u{21FF}\u{2300}-\u{23FF}─-╿–—×÷]/u);
       }
       expect(all).to.include('2. r [I] v [E] [R]');
       expect(all).to.include('[T] [I] l [E] s (3/6 left)');

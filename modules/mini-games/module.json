@@ -320,7 +320,7 @@
     "minigames": {
       "trigger": "minigames",
       "description": "Help and overview for mini-games.",
-      "helpText": "Usage: /minigames [game] — Show help for all games or a specific game.",
+      "helpText": "Usage: /minigames [game] - Show help for all games or a specific game.",
       "function": "src/commands/minigames/index.js",
       "arguments": [
         {
@@ -335,7 +335,7 @@
     "wordle": {
       "trigger": "wordle",
       "description": "Daily 5-letter word puzzle.",
-      "helpText": "Usage: /wordle [guess] — No arg shows today's attempts; with 5-letter guess submits a guess.",
+      "helpText": "Usage: /wordle [guess] - No arg shows today's attempts; with 5-letter guess submits a guess.",
       "function": "src/commands/wordle/index.js",
       "arguments": [
         {
@@ -350,7 +350,7 @@
     "hangman": {
       "trigger": "hangman",
       "description": "Daily hangman puzzle.",
-      "helpText": "Usage: /hangman [letter|word] — No arg shows board; letter guesses a letter; full word attempts solve.",
+      "helpText": "Usage: /hangman [letter|word] - No arg shows board; letter guesses a letter; full word attempts solve.",
       "function": "src/commands/hangman/index.js",
       "arguments": [
         {
@@ -365,7 +365,7 @@
     "hotcold": {
       "trigger": "hotcold",
       "description": "Daily hot/cold number guessing game.",
-      "helpText": "Usage: /hotcold [number] — No arg shows attempts; number 1-1000 submits a guess.",
+      "helpText": "Usage: /hotcold [number] - No arg shows attempts; number 1-1000 submits a guess.",
       "function": "src/commands/hotcold/index.js",
       "arguments": [
         {
@@ -380,7 +380,7 @@
     "answer": {
       "trigger": "answer",
       "description": "Answer the currently active live round.",
-      "helpText": "Usage: /answer <response> — Submit your answer to the active live round.",
+      "helpText": "Usage: /answer <response> - Submit your answer to the active live round.",
       "function": "src/commands/answer/index.js",
       "arguments": [
         {
@@ -394,7 +394,7 @@
     "potato": {
       "trigger": "potato",
       "description": "Hot potato: see who holds it, or pass it on.",
-      "helpText": "Usage: /potato [player] — No arg shows who holds the potato; the holder passes it to an online player.",
+      "helpText": "Usage: /potato [player] - No arg shows who holds the potato; the holder passes it to an online player.",
       "function": "src/commands/potato/index.js",
       "arguments": [
         {
@@ -409,7 +409,7 @@
     "minigamestats": {
       "trigger": "minigamestats",
       "description": "View mini-games stats.",
-      "helpText": "Usage: /minigamestats [player] — Show lifetime and current-day stats.",
+      "helpText": "Usage: /minigamestats [player] - Show lifetime and current-day stats.",
       "function": "src/commands/minigamestats/index.js",
       "arguments": [
         {
@@ -424,7 +424,7 @@
     "minigamestop": {
       "trigger": "minigamestop",
       "description": "View mini-games leaderboards.",
-      "helpText": "Usage: /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato> — Show leaderboard.",
+      "helpText": "Usage: /minigamestop <points|wordle|hangman|streak|wordchain|counting|hotpotato> - Show leaderboard.",
       "function": "src/commands/minigamestop/index.js",
       "arguments": [
         {
@@ -438,14 +438,14 @@
     "puzzle": {
       "trigger": "puzzle",
       "description": "Status of today's async puzzles.",
-      "helpText": "Usage: /puzzle — Shows which daily puzzles you've played and time until rollover.",
+      "helpText": "Usage: /puzzle - Shows which daily puzzles you've played and time until rollover.",
       "function": "src/commands/puzzle/index.js",
       "arguments": []
     },
     "minigamesban": {
       "trigger": "minigamesban",
       "description": "Ban a player from mini-games.",
-      "helpText": "Usage: /minigamesban <player> [hours] — Ban permanently (no hours) or temporarily.",
+      "helpText": "Usage: /minigamesban <player> [hours] - Ban permanently (no hours) or temporarily.",
       "function": "src/commands/minigamesban/index.js",
       "arguments": [
         {
@@ -466,7 +466,7 @@
     "minigamesunban": {
       "trigger": "minigamesunban",
       "description": "Unban a player from mini-games.",
-      "helpText": "Usage: /minigamesunban <player> — Remove a mini-games ban.",
+      "helpText": "Usage: /minigamesunban <player> - Remove a mini-games ban.",
       "function": "src/commands/minigamesunban/index.js",
       "arguments": [
         {
@@ -480,7 +480,7 @@
     "minigamesresetstats": {
       "trigger": "minigamesresetstats",
       "description": "Reset a player's mini-games stats.",
-      "helpText": "Usage: /minigamesresetstats <player> — Wipe all stats for a player.",
+      "helpText": "Usage: /minigamesresetstats <player> - Wipe all stats for a player.",
       "function": "src/commands/minigamesresetstats/index.js",
       "arguments": [
         {
@@ -494,14 +494,14 @@
     "minigamesskiproundnow": {
       "trigger": "minigamesskiproundnow",
       "description": "Cancel the current live round.",
-      "helpText": "Usage: /minigamesskiproundnow — Cancel the active live round. Party rounds pay points already earned, no bonus or penalty.",
+      "helpText": "Usage: /minigamesskiproundnow - Cancel the active live round. Party rounds pay points already earned, no bonus or penalty.",
       "function": "src/commands/minigamesskiproundnow/index.js",
       "arguments": []
     },
     "minigamesfirenow": {
       "trigger": "minigamesfirenow",
       "description": "Fire a live round immediately.",
-      "helpText": "Usage: /minigamesfirenow [game] — Start a live round now, optionally picking the game.",
+      "helpText": "Usage: /minigamesfirenow [game] - Start a live round now, optionally picking the game.",
       "function": "src/commands/minigamesfirenow/index.js",
       "arguments": [
         {
@@ -515,7 +515,7 @@
     "minigamesreport": {
       "trigger": "minigamesreport",
       "description": "PM admin with mini-games report.",
-      "helpText": "Usage: /minigamesreport — Send a lifetime stats report (total rounds, points, top 5, per-game breakdown).",
+      "helpText": "Usage: /minigamesreport - Send a lifetime stats report (total rounds, points, top 5, per-game breakdown).",
       "function": "src/commands/minigamesreport/index.js",
       "arguments": []
     }

@@ -72,7 +72,7 @@ async function main() {
       await pog.pm('Wordle: No guesses yet. Use /wordle <5-letter-word> to guess!');
       return;
     }
-    await pog.pm(`Wordle: ${session.guesses.length}/6 guesses used. [A] = right spot, (A) = wrong spot.`);
+    await pog.pm(`Wordle: ${session.guesses.length}/6 guesses used. [A] = right spot, (A) = wrong spot, a = not in the word.`);
     for (const [i, g] of session.guesses.entries()) await pog.pm(`${i + 1}. ${computeWordleFeedback(g, target)}`);
     await pog.pm('Use /wordle <guess> to continue.');
     return;
