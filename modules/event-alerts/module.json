@@ -1,0 +1,625 @@
+{
+  "name": "event-alerts",
+  "author": "Takaro",
+  "description": "Event alerts: one router for server events. Pick the events you care about (player join, first join of a new player, death, PvP kill, ban, kick, new IP, low population) and send a custom one-line message to a Discord channel and/or to online staff in game. Placeholders like {player}, {killer}, {ip}, {country}, {online} and {server}. Per-event cooldown and a per-minute cap stop floods. Staff test it with alerttest <event>.",
+  "summary": "Pick which server events need attention (joins, new players, deaths, PvP kills, bans, kicks, new IPs, low population) and get a custom message in Discord and/or as a PM to online staff. Every event has its own on/off, text, target and anti-spam limit.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "discordChannelId": {
+        "type": "string",
+        "title": "Discord channel ID",
+        "default": "",
+        "description": "Main channel for all alerts (needs the Takaro Discord bot in your Discord). Empty = no Discord posts at all, in-game alerts still work."
+      },
+      "staffPrefix": {
+        "type": "string",
+        "title": "In-game prefix",
+        "default": "[Alert]",
+        "description": "Put before every in-game staff alert. Empty = no prefix."
+      },
+      "showFullIp": {
+        "type": "boolean",
+        "title": "Show full IP",
+        "default": false,
+        "description": "Off: IPs are masked (203.0.x.x). On: the full IP is shown in alerts."
+      },
+      "join": {
+        "type": "object",
+        "title": "Player join",
+        "description": "Any player connects.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "On",
+            "default": false
+          },
+          "template": {
+            "type": "string",
+            "title": "Message",
+            "default": "{player} joined {server} ({online} online)",
+            "description": "Placeholders: {player}, {server}, {online}. One line; no emoji for 7 Days to Die."
+          },
+          "toStaff": {
+            "type": "boolean",
+            "title": "Send to staff in game",
+            "default": true,
+            "description": "PM every online player with the EVENT_ALERTS_RECEIVE permission."
+          },
+          "toDiscord": {
+            "type": "boolean",
+            "title": "Send to Discord",
+            "default": true,
+            "description": "Post to the Discord channel. Nothing is sent when no channel id is set."
+          },
+          "discordChannelId": {
+            "type": "string",
+            "title": "Discord channel ID (this event)",
+            "default": "",
+            "description": "Optional. Overrides the main Discord channel for this event. Empty = use the main channel."
+          },
+          "cooldownSeconds": {
+            "type": "number",
+            "title": "Cooldown per player (seconds)",
+            "default": 300,
+            "minimum": 0,
+            "maximum": 86400,
+            "description": "No new alert for the same player for this long. 0 = no cooldown."
+          },
+          "maxPerMinute": {
+            "type": "number",
+            "title": "Max alerts per minute",
+            "default": 10,
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Anti-spam: after this many alerts in one minute, one 'muted' line is sent and the rest of the minute stays quiet. 0 = no limit."
+          }
+        },
+        "default": {
+          "enabled": false,
+          "template": "{player} joined {server} ({online} online)",
+          "toStaff": true,
+          "toDiscord": true,
+          "discordChannelId": "",
+          "cooldownSeconds": 300,
+          "maxPerMinute": 10
+        },
+        "additionalProperties": false
+      },
+      "firstJoin": {
+        "type": "object",
+        "title": "First join (new player)",
+        "description": "A player connects to this server for the first time. Replaces the normal join alert for that connection.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "On",
+            "default": true
+          },
+          "template": {
+            "type": "string",
+            "title": "Message",
+            "default": "New player {player} joined {server} for the first time",
+            "description": "Placeholders: {player}, {server}, {online}. One line; no emoji for 7 Days to Die."
+          },
+          "toStaff": {
+            "type": "boolean",
+            "title": "Send to staff in game",
+            "default": true,
+            "description": "PM every online player with the EVENT_ALERTS_RECEIVE permission."
+          },
+          "toDiscord": {
+            "type": "boolean",
+            "title": "Send to Discord",
+            "default": true,
+            "description": "Post to the Discord channel. Nothing is sent when no channel id is set."
+          },
+          "discordChannelId": {
+            "type": "string",
+            "title": "Discord channel ID (this event)",
+            "default": "",
+            "description": "Optional. Overrides the main Discord channel for this event. Empty = use the main channel."
+          },
+          "cooldownSeconds": {
+            "type": "number",
+            "title": "Cooldown per player (seconds)",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 86400,
+            "description": "No new alert for the same player for this long. 0 = no cooldown."
+          },
+          "maxPerMinute": {
+            "type": "number",
+            "title": "Max alerts per minute",
+            "default": 10,
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Anti-spam: after this many alerts in one minute, one 'muted' line is sent and the rest of the minute stays quiet. 0 = no limit."
+          }
+        },
+        "default": {
+          "enabled": true,
+          "template": "New player {player} joined {server} for the first time",
+          "toStaff": true,
+          "toDiscord": true,
+          "discordChannelId": "",
+          "cooldownSeconds": 0,
+          "maxPerMinute": 10
+        },
+        "additionalProperties": false
+      },
+      "death": {
+        "type": "object",
+        "title": "Death",
+        "description": "A player dies (any cause). PvP kills use the Kill alert when that one is on.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "On",
+            "default": false
+          },
+          "template": {
+            "type": "string",
+            "title": "Message",
+            "default": "{player} died at {x} {y} {z}",
+            "description": "Placeholders: {player}, {server}, {online}, {killer}, {x}, {y}, {z}. One line; no emoji for 7 Days to Die."
+          },
+          "toStaff": {
+            "type": "boolean",
+            "title": "Send to staff in game",
+            "default": true,
+            "description": "PM every online player with the EVENT_ALERTS_RECEIVE permission."
+          },
+          "toDiscord": {
+            "type": "boolean",
+            "title": "Send to Discord",
+            "default": true,
+            "description": "Post to the Discord channel. Nothing is sent when no channel id is set."
+          },
+          "discordChannelId": {
+            "type": "string",
+            "title": "Discord channel ID (this event)",
+            "default": "",
+            "description": "Optional. Overrides the main Discord channel for this event. Empty = use the main channel."
+          },
+          "cooldownSeconds": {
+            "type": "number",
+            "title": "Cooldown per player (seconds)",
+            "default": 60,
+            "minimum": 0,
+            "maximum": 86400,
+            "description": "No new alert for the same player for this long. 0 = no cooldown."
+          },
+          "maxPerMinute": {
+            "type": "number",
+            "title": "Max alerts per minute",
+            "default": 10,
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Anti-spam: after this many alerts in one minute, one 'muted' line is sent and the rest of the minute stays quiet. 0 = no limit."
+          }
+        },
+        "default": {
+          "enabled": false,
+          "template": "{player} died at {x} {y} {z}",
+          "toStaff": true,
+          "toDiscord": true,
+          "discordChannelId": "",
+          "cooldownSeconds": 60,
+          "maxPerMinute": 10
+        },
+        "additionalProperties": false
+      },
+      "pvpKill": {
+        "type": "object",
+        "title": "Kill (PvP)",
+        "description": "A player is killed by another player (needs a game that reports the attacker).",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "On",
+            "default": true
+          },
+          "template": {
+            "type": "string",
+            "title": "Message",
+            "default": "{killer} killed {player}",
+            "description": "Placeholders: {player}, {server}, {online}, {killer}, {x}, {y}, {z}. One line; no emoji for 7 Days to Die."
+          },
+          "toStaff": {
+            "type": "boolean",
+            "title": "Send to staff in game",
+            "default": true,
+            "description": "PM every online player with the EVENT_ALERTS_RECEIVE permission."
+          },
+          "toDiscord": {
+            "type": "boolean",
+            "title": "Send to Discord",
+            "default": true,
+            "description": "Post to the Discord channel. Nothing is sent when no channel id is set."
+          },
+          "discordChannelId": {
+            "type": "string",
+            "title": "Discord channel ID (this event)",
+            "default": "",
+            "description": "Optional. Overrides the main Discord channel for this event. Empty = use the main channel."
+          },
+          "cooldownSeconds": {
+            "type": "number",
+            "title": "Cooldown per player (seconds)",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 86400,
+            "description": "No new alert for the same player for this long. 0 = no cooldown."
+          },
+          "maxPerMinute": {
+            "type": "number",
+            "title": "Max alerts per minute",
+            "default": 10,
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Anti-spam: after this many alerts in one minute, one 'muted' line is sent and the rest of the minute stays quiet. 0 = no limit."
+          }
+        },
+        "default": {
+          "enabled": true,
+          "template": "{killer} killed {player}",
+          "toStaff": true,
+          "toDiscord": true,
+          "discordChannelId": "",
+          "cooldownSeconds": 0,
+          "maxPerMinute": 10
+        },
+        "additionalProperties": false
+      },
+      "ban": {
+        "type": "object",
+        "title": "Ban",
+        "description": "A player is banned through Takaro. A global ban is posted to each Discord channel once.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "On",
+            "default": true
+          },
+          "template": {
+            "type": "string",
+            "title": "Message",
+            "default": "{player} was banned ({scope}, until {until}): {reason}",
+            "description": "Placeholders: {player}, {server}, {online}, {reason}, {until}, {scope}. One line; no emoji for 7 Days to Die."
+          },
+          "toStaff": {
+            "type": "boolean",
+            "title": "Send to staff in game",
+            "default": true,
+            "description": "PM every online player with the EVENT_ALERTS_RECEIVE permission."
+          },
+          "toDiscord": {
+            "type": "boolean",
+            "title": "Send to Discord",
+            "default": true,
+            "description": "Post to the Discord channel. Nothing is sent when no channel id is set."
+          },
+          "discordChannelId": {
+            "type": "string",
+            "title": "Discord channel ID (this event)",
+            "default": "",
+            "description": "Optional. Overrides the main Discord channel for this event. Empty = use the main channel."
+          },
+          "cooldownSeconds": {
+            "type": "number",
+            "title": "Cooldown per player (seconds)",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 86400,
+            "description": "No new alert for the same player for this long. 0 = no cooldown."
+          },
+          "maxPerMinute": {
+            "type": "number",
+            "title": "Max alerts per minute",
+            "default": 10,
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Anti-spam: after this many alerts in one minute, one 'muted' line is sent and the rest of the minute stays quiet. 0 = no limit."
+          }
+        },
+        "default": {
+          "enabled": true,
+          "template": "{player} was banned ({scope}, until {until}): {reason}",
+          "toStaff": true,
+          "toDiscord": true,
+          "discordChannelId": "",
+          "cooldownSeconds": 0,
+          "maxPerMinute": 10
+        },
+        "additionalProperties": false
+      },
+      "kick": {
+        "type": "object",
+        "title": "Kick",
+        "description": "A player is kicked through Takaro (also kicks by other modules, like AFK kick).",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "On",
+            "default": false
+          },
+          "template": {
+            "type": "string",
+            "title": "Message",
+            "default": "{player} was kicked: {reason}",
+            "description": "Placeholders: {player}, {server}, {online}, {reason}. One line; no emoji for 7 Days to Die."
+          },
+          "toStaff": {
+            "type": "boolean",
+            "title": "Send to staff in game",
+            "default": true,
+            "description": "PM every online player with the EVENT_ALERTS_RECEIVE permission."
+          },
+          "toDiscord": {
+            "type": "boolean",
+            "title": "Send to Discord",
+            "default": true,
+            "description": "Post to the Discord channel. Nothing is sent when no channel id is set."
+          },
+          "discordChannelId": {
+            "type": "string",
+            "title": "Discord channel ID (this event)",
+            "default": "",
+            "description": "Optional. Overrides the main Discord channel for this event. Empty = use the main channel."
+          },
+          "cooldownSeconds": {
+            "type": "number",
+            "title": "Cooldown per player (seconds)",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 86400,
+            "description": "No new alert for the same player for this long. 0 = no cooldown."
+          },
+          "maxPerMinute": {
+            "type": "number",
+            "title": "Max alerts per minute",
+            "default": 10,
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Anti-spam: after this many alerts in one minute, one 'muted' line is sent and the rest of the minute stays quiet. 0 = no limit."
+          }
+        },
+        "default": {
+          "enabled": false,
+          "template": "{player} was kicked: {reason}",
+          "toStaff": true,
+          "toDiscord": true,
+          "discordChannelId": "",
+          "cooldownSeconds": 0,
+          "maxPerMinute": 10
+        },
+        "additionalProperties": false
+      },
+      "newIp": {
+        "type": "object",
+        "title": "New IP",
+        "description": "A player connects from an IP Takaro has not seen for them before.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "On",
+            "default": false
+          },
+          "template": {
+            "type": "string",
+            "title": "Message",
+            "default": "{player} connected from a new IP {ip} ({country})",
+            "description": "Placeholders: {player}, {server}, {online}, {ip}, {country}, {city}. One line; no emoji for 7 Days to Die."
+          },
+          "toStaff": {
+            "type": "boolean",
+            "title": "Send to staff in game",
+            "default": true,
+            "description": "PM every online player with the EVENT_ALERTS_RECEIVE permission."
+          },
+          "toDiscord": {
+            "type": "boolean",
+            "title": "Send to Discord",
+            "default": true,
+            "description": "Post to the Discord channel. Nothing is sent when no channel id is set."
+          },
+          "discordChannelId": {
+            "type": "string",
+            "title": "Discord channel ID (this event)",
+            "default": "",
+            "description": "Optional. Overrides the main Discord channel for this event. Empty = use the main channel."
+          },
+          "cooldownSeconds": {
+            "type": "number",
+            "title": "Cooldown per player (seconds)",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 86400,
+            "description": "No new alert for the same player for this long. 0 = no cooldown."
+          },
+          "maxPerMinute": {
+            "type": "number",
+            "title": "Max alerts per minute",
+            "default": 10,
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Anti-spam: after this many alerts in one minute, one 'muted' line is sent and the rest of the minute stays quiet. 0 = no limit."
+          }
+        },
+        "default": {
+          "enabled": false,
+          "template": "{player} connected from a new IP {ip} ({country})",
+          "toStaff": true,
+          "toDiscord": true,
+          "discordChannelId": "",
+          "cooldownSeconds": 0,
+          "maxPerMinute": 10
+        },
+        "additionalProperties": false
+      },
+      "lowPopulation": {
+        "type": "object",
+        "title": "Low population",
+        "description": "Fewer than N players online for M minutes. Skipped while the server is offline.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "On",
+            "default": false
+          },
+          "template": {
+            "type": "string",
+            "title": "Message",
+            "default": "Low population on {server}: {online} online, below {threshold} for {minutes} minutes",
+            "description": "Placeholders: {server}, {online}, {threshold}, {minutes}. One line; no emoji for 7 Days to Die."
+          },
+          "threshold": {
+            "type": "number",
+            "title": "Alert below (players online)",
+            "default": 3,
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Alert when fewer players than this are online. 1 only works with 'Also alert when empty' on."
+          },
+          "minutes": {
+            "type": "number",
+            "title": "For at least (minutes)",
+            "default": 15,
+            "minimum": 0,
+            "maximum": 1440,
+            "description": "The count must stay low this long before the alert. Checked every minute."
+          },
+          "cooldownMinutes": {
+            "type": "number",
+            "title": "Cooldown (minutes)",
+            "default": 120,
+            "minimum": 1,
+            "maximum": 10080,
+            "description": "At most one low-population alert in this many minutes."
+          },
+          "includeEmpty": {
+            "type": "boolean",
+            "title": "Also alert when empty",
+            "default": false,
+            "description": "Off: an empty server (0 online, e.g. at night) never alerts."
+          },
+          "toStaff": {
+            "type": "boolean",
+            "title": "Send to staff in game",
+            "default": true,
+            "description": "PM every online player with the EVENT_ALERTS_RECEIVE permission."
+          },
+          "toDiscord": {
+            "type": "boolean",
+            "title": "Send to Discord",
+            "default": true,
+            "description": "Post to the Discord channel. Nothing is sent when no channel id is set."
+          },
+          "discordChannelId": {
+            "type": "string",
+            "title": "Discord channel ID (this event)",
+            "default": "",
+            "description": "Optional. Overrides the main Discord channel for this event. Empty = use the main channel."
+          }
+        },
+        "default": {
+          "enabled": false,
+          "template": "Low population on {server}: {online} online, below {threshold} for {minutes} minutes",
+          "threshold": 3,
+          "minutes": 15,
+          "cooldownMinutes": 120,
+          "includeEmpty": false,
+          "toStaff": true,
+          "toDiscord": true,
+          "discordChannelId": ""
+        },
+        "additionalProperties": false
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "uiSchema": {},
+  "permissions": [
+    {
+      "permission": "EVENT_ALERTS_RECEIVE",
+      "friendlyName": "Receive event alerts",
+      "description": "Gets the in-game PM alerts while online.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "EVENT_ALERTS_MANAGE",
+      "friendlyName": "Test event alerts",
+      "description": "Can run alerttest <event> to send a test alert.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "EVENT_ALERTS_HIDDEN",
+      "friendlyName": "Hidden from event alerts",
+      "description": "No join, death or new-IP alerts about this player (for staff). Bans, kicks and kills they make still alert.",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "alerttest": {
+      "trigger": "alerttest",
+      "description": "Send a test alert for one event to its targets",
+      "helpText": "alerttest <event>: join, firstjoin, death, kill, ban, kick, newip, lowpop",
+      "function": "src/commands/alerttest/index.js",
+      "arguments": [
+        {
+          "name": "event",
+          "type": "string",
+          "helpText": "Event to test: join, firstjoin, death, kill, ban, kick, newip, lowpop",
+          "defaultValue": "help",
+          "position": 0
+        }
+      ]
+    }
+  },
+  "hooks": {
+    "on-connect": {
+      "eventType": "player-connected",
+      "description": "Join and first-join alerts",
+      "function": "src/hooks/on-connect/index.js"
+    },
+    "on-death": {
+      "eventType": "player-death",
+      "description": "Death and PvP kill alerts",
+      "function": "src/hooks/on-death/index.js"
+    },
+    "on-ban": {
+      "eventType": "player-banned",
+      "description": "Ban alerts",
+      "function": "src/hooks/on-ban/index.js"
+    },
+    "on-kick": {
+      "eventType": "player-kicked",
+      "description": "Kick alerts",
+      "function": "src/hooks/on-kick/index.js"
+    },
+    "on-new-ip": {
+      "eventType": "player-new-ip-detected",
+      "description": "New IP alerts",
+      "function": "src/hooks/on-new-ip/index.js"
+    }
+  },
+  "cronJobs": {
+    "low-population": {
+      "temporalValue": "* * * * *",
+      "description": "Checks the online count for the low-population alert",
+      "function": "src/cronjobs/low-population/index.js"
+    }
+  },
+  "functions": {
+    "ea-helpers": {
+      "function": "src/functions/ea-helpers.js"
+    }
+  }
+}

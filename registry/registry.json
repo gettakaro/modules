@@ -279,6 +279,23 @@
       ]
     },
     {
+      "name": "event-alerts",
+      "description": "Pick which server events need attention (joins, new players, deaths, PvP kills, bans, kicks, new IPs, low population) and get a custom message in Discord and/or as a PM to online staff. Every event has its own on/off, text, target and anti-spam limit.",
+      "latestVersion": "1.0.0",
+      "versions": [
+        "1.0.0"
+      ],
+      "versionDetails": [
+        {
+          "version": "1.0.0",
+          "sha256": "299c26c2c9e3bcd165a5c79c5f1c65d49e932f84c44fcca0935ac374836da5d7",
+          "requiredCapabilities": [
+            "chat.send"
+          ]
+        }
+      ]
+    },
+    {
       "name": "geoBlock",
       "description": "Block players from certain countries from joining the server.",
       "latestVersion": "1.0.1",
