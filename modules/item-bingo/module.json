@@ -1,0 +1,702 @@
+{
+  "name": "item-bingo",
+  "author": "Takaro",
+  "description": "Item bingo: every player gets a 3x3 card of items from a per-game item list (defaults for 7 Days to Die, Rust, Minecraft and the Takaro Simulator, or your own list). Players gather the items in game and type {prefix}bingo check: the module reads their real inventory and marks every square they hold (marks stay). The first full row, column or diagonal wins 1st prize, then 2nd and 3rd (currency and/or items), plus an optional bonus for a full card. Exactly one winner per place. Rounds are started by an admin or automatically (default one week). Optional: hand in the items to mark a square. Needs a game that reports inventories to Takaro.",
+  "summary": "3x3 item bingo per player from per-game item lists (7D2D, Rust, Minecraft, Simulator, custom). bingo check reads the real inventory and marks squares; first full line wins 1st/2nd/3rd prize (currency/items), optional full-card bonus. Admin or weekly auto rounds, winners and all-time top list.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "itemList": {
+        "type": "string",
+        "title": "Item list",
+        "enum": [
+          "auto",
+          "sevenDaysToDie",
+          "rust",
+          "minecraft",
+          "simulator",
+          "custom"
+        ],
+        "default": "auto",
+        "description": "Which item list deals the cards. auto = the custom list when it has items, else the list for this game (picked by game type, or by which list matches this server's items)."
+      },
+      "games": {
+        "type": "object",
+        "title": "Item lists per game",
+        "description": "The items a card is drawn from, per game. Each card gets 9 different items.",
+        "properties": {
+          "sevenDaysToDie": {
+            "type": "object",
+            "title": "7 Days to Die",
+            "properties": {
+              "items": {
+                "type": "array",
+                "title": "Items",
+                "description": "Item codes for the bingo cards (at least 9). Codes are the game's item codes as in Takaro's item list.",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxItems": 200,
+                "default": [
+                  "resourceWood",
+                  "resourceRockSmall",
+                  "resourceFeather",
+                  "resourceYuccaFibers",
+                  "resourceCloth",
+                  "resourceScrapIron",
+                  "resourceClayLump",
+                  "resourceBone",
+                  "resourceAnimalFat",
+                  "resourceLeather",
+                  "resourceCoal",
+                  "resourceNail",
+                  "resourceDuctTape",
+                  "resourceBrokenGlass",
+                  "resourcePaper",
+                  "resourceGlue",
+                  "resourceSpring",
+                  "resourceMechanicalParts",
+                  "foodCanChili",
+                  "foodCropCorn",
+                  "foodCropPotato",
+                  "foodRawMeat",
+                  "drinkJarBoiledWater",
+                  "medicalBandage"
+                ]
+              },
+              "removeCommand": {
+                "type": "string",
+                "title": "Remove item command",
+                "description": "Only for 'Take the items': console command that removes items from a player. Placeholders {gameId} (best), {name}, {item}, {amount}; names are cleaned and quoted. Empty = this game cannot take items.",
+                "default": ""
+              }
+            },
+            "default": {
+              "items": [
+                "resourceWood",
+                "resourceRockSmall",
+                "resourceFeather",
+                "resourceYuccaFibers",
+                "resourceCloth",
+                "resourceScrapIron",
+                "resourceClayLump",
+                "resourceBone",
+                "resourceAnimalFat",
+                "resourceLeather",
+                "resourceCoal",
+                "resourceNail",
+                "resourceDuctTape",
+                "resourceBrokenGlass",
+                "resourcePaper",
+                "resourceGlue",
+                "resourceSpring",
+                "resourceMechanicalParts",
+                "foodCanChili",
+                "foodCropCorn",
+                "foodCropPotato",
+                "foodRawMeat",
+                "drinkJarBoiledWater",
+                "medicalBandage"
+              ],
+              "removeCommand": ""
+            }
+          },
+          "rust": {
+            "type": "object",
+            "title": "Rust",
+            "properties": {
+              "items": {
+                "type": "array",
+                "title": "Items",
+                "description": "Item codes for the bingo cards (at least 9). Codes are the game's item codes as in Takaro's item list.",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxItems": 200,
+                "default": [
+                  "wood",
+                  "stones",
+                  "metal.ore",
+                  "sulfur.ore",
+                  "cloth",
+                  "leather",
+                  "fat.animal",
+                  "bone.fragments",
+                  "charcoal",
+                  "metal.fragments",
+                  "scrap",
+                  "rope",
+                  "tarp",
+                  "sewingkit",
+                  "gears",
+                  "metalpipe",
+                  "metalspring",
+                  "roadsigns",
+                  "sheetmetal",
+                  "techparts",
+                  "bandage",
+                  "mushroom",
+                  "corn",
+                  "pumpkin",
+                  "can.beans",
+                  "lowgradefuel"
+                ]
+              },
+              "removeCommand": {
+                "type": "string",
+                "title": "Remove item command",
+                "description": "Only for 'Take the items': console command that removes items from a player. Placeholders {gameId} (best), {name}, {item}, {amount}; names are cleaned and quoted. Empty = this game cannot take items.",
+                "default": ""
+              }
+            },
+            "default": {
+              "items": [
+                "wood",
+                "stones",
+                "metal.ore",
+                "sulfur.ore",
+                "cloth",
+                "leather",
+                "fat.animal",
+                "bone.fragments",
+                "charcoal",
+                "metal.fragments",
+                "scrap",
+                "rope",
+                "tarp",
+                "sewingkit",
+                "gears",
+                "metalpipe",
+                "metalspring",
+                "roadsigns",
+                "sheetmetal",
+                "techparts",
+                "bandage",
+                "mushroom",
+                "corn",
+                "pumpkin",
+                "can.beans",
+                "lowgradefuel"
+              ],
+              "removeCommand": ""
+            }
+          },
+          "minecraft": {
+            "type": "object",
+            "title": "Minecraft",
+            "properties": {
+              "items": {
+                "type": "array",
+                "title": "Items",
+                "description": "Item codes for the bingo cards (at least 9). Codes are the game's item codes as in Takaro's item list.",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxItems": 200,
+                "default": [
+                  "minecraft:oak_log",
+                  "minecraft:cobblestone",
+                  "minecraft:coal",
+                  "minecraft:iron_ingot",
+                  "minecraft:copper_ingot",
+                  "minecraft:wheat",
+                  "minecraft:bread",
+                  "minecraft:apple",
+                  "minecraft:string",
+                  "minecraft:bone",
+                  "minecraft:feather",
+                  "minecraft:leather",
+                  "minecraft:egg",
+                  "minecraft:sugar_cane",
+                  "minecraft:torch",
+                  "minecraft:flint",
+                  "minecraft:gunpowder",
+                  "minecraft:redstone",
+                  "minecraft:white_wool",
+                  "minecraft:carrot",
+                  "minecraft:potato",
+                  "minecraft:arrow",
+                  "minecraft:sand",
+                  "minecraft:clay_ball",
+                  "minecraft:rotten_flesh"
+                ]
+              },
+              "removeCommand": {
+                "type": "string",
+                "title": "Remove item command",
+                "description": "Only for 'Take the items': console command that removes items from a player. Placeholders {gameId} (best), {name}, {item}, {amount}; names are cleaned and quoted. Empty = this game cannot take items.",
+                "default": "clear {name} {item} {amount}"
+              }
+            },
+            "default": {
+              "items": [
+                "minecraft:oak_log",
+                "minecraft:cobblestone",
+                "minecraft:coal",
+                "minecraft:iron_ingot",
+                "minecraft:copper_ingot",
+                "minecraft:wheat",
+                "minecraft:bread",
+                "minecraft:apple",
+                "minecraft:string",
+                "minecraft:bone",
+                "minecraft:feather",
+                "minecraft:leather",
+                "minecraft:egg",
+                "minecraft:sugar_cane",
+                "minecraft:torch",
+                "minecraft:flint",
+                "minecraft:gunpowder",
+                "minecraft:redstone",
+                "minecraft:white_wool",
+                "minecraft:carrot",
+                "minecraft:potato",
+                "minecraft:arrow",
+                "minecraft:sand",
+                "minecraft:clay_ball",
+                "minecraft:rotten_flesh"
+              ],
+              "removeCommand": "clear {name} {item} {amount}"
+            }
+          },
+          "simulator": {
+            "type": "object",
+            "title": "Takaro Simulator",
+            "properties": {
+              "items": {
+                "type": "array",
+                "title": "Items",
+                "description": "Item codes for the bingo cards (at least 9). Codes are the game's item codes as in Takaro's item list.",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxItems": 200,
+                "default": [
+                  "firewood",
+                  "plankOak",
+                  "stoneBlock",
+                  "clothScrap",
+                  "ropeCoil",
+                  "nailBox",
+                  "glassPane",
+                  "copperWire",
+                  "cementBag",
+                  "bandage",
+                  "energyBar",
+                  "canteen",
+                  "lockpick",
+                  "compass",
+                  "brassCasing",
+                  "arrowFlint",
+                  "pistolRound",
+                  "campfireKit"
+                ]
+              },
+              "removeCommand": {
+                "type": "string",
+                "title": "Remove item command",
+                "description": "Only for 'Take the items': console command that removes items from a player. Placeholders {gameId} (best), {name}, {item}, {amount}; names are cleaned and quoted. Empty = this game cannot take items.",
+                "default": ""
+              }
+            },
+            "default": {
+              "items": [
+                "firewood",
+                "plankOak",
+                "stoneBlock",
+                "clothScrap",
+                "ropeCoil",
+                "nailBox",
+                "glassPane",
+                "copperWire",
+                "cementBag",
+                "bandage",
+                "energyBar",
+                "canteen",
+                "lockpick",
+                "compass",
+                "brassCasing",
+                "arrowFlint",
+                "pistolRound",
+                "campfireKit"
+              ],
+              "removeCommand": ""
+            }
+          },
+          "custom": {
+            "type": "object",
+            "title": "Custom list",
+            "properties": {
+              "items": {
+                "type": "array",
+                "title": "Items",
+                "description": "Item codes for the bingo cards (at least 9). Codes are the game's item codes as in Takaro's item list.",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxItems": 200,
+                "default": []
+              },
+              "removeCommand": {
+                "type": "string",
+                "title": "Remove item command",
+                "description": "Only for 'Take the items': console command that removes items from a player. Placeholders {gameId} (best), {name}, {item}, {amount}; names are cleaned and quoted. Empty = this game cannot take items.",
+                "default": ""
+              }
+            },
+            "default": {
+              "items": [],
+              "removeCommand": ""
+            }
+          }
+        },
+        "default": {
+          "sevenDaysToDie": {
+            "items": [
+              "resourceWood",
+              "resourceRockSmall",
+              "resourceFeather",
+              "resourceYuccaFibers",
+              "resourceCloth",
+              "resourceScrapIron",
+              "resourceClayLump",
+              "resourceBone",
+              "resourceAnimalFat",
+              "resourceLeather",
+              "resourceCoal",
+              "resourceNail",
+              "resourceDuctTape",
+              "resourceBrokenGlass",
+              "resourcePaper",
+              "resourceGlue",
+              "resourceSpring",
+              "resourceMechanicalParts",
+              "foodCanChili",
+              "foodCropCorn",
+              "foodCropPotato",
+              "foodRawMeat",
+              "drinkJarBoiledWater",
+              "medicalBandage"
+            ],
+            "removeCommand": ""
+          },
+          "rust": {
+            "items": [
+              "wood",
+              "stones",
+              "metal.ore",
+              "sulfur.ore",
+              "cloth",
+              "leather",
+              "fat.animal",
+              "bone.fragments",
+              "charcoal",
+              "metal.fragments",
+              "scrap",
+              "rope",
+              "tarp",
+              "sewingkit",
+              "gears",
+              "metalpipe",
+              "metalspring",
+              "roadsigns",
+              "sheetmetal",
+              "techparts",
+              "bandage",
+              "mushroom",
+              "corn",
+              "pumpkin",
+              "can.beans",
+              "lowgradefuel"
+            ],
+            "removeCommand": ""
+          },
+          "minecraft": {
+            "items": [
+              "minecraft:oak_log",
+              "minecraft:cobblestone",
+              "minecraft:coal",
+              "minecraft:iron_ingot",
+              "minecraft:copper_ingot",
+              "minecraft:wheat",
+              "minecraft:bread",
+              "minecraft:apple",
+              "minecraft:string",
+              "minecraft:bone",
+              "minecraft:feather",
+              "minecraft:leather",
+              "minecraft:egg",
+              "minecraft:sugar_cane",
+              "minecraft:torch",
+              "minecraft:flint",
+              "minecraft:gunpowder",
+              "minecraft:redstone",
+              "minecraft:white_wool",
+              "minecraft:carrot",
+              "minecraft:potato",
+              "minecraft:arrow",
+              "minecraft:sand",
+              "minecraft:clay_ball",
+              "minecraft:rotten_flesh"
+            ],
+            "removeCommand": "clear {name} {item} {amount}"
+          },
+          "simulator": {
+            "items": [
+              "firewood",
+              "plankOak",
+              "stoneBlock",
+              "clothScrap",
+              "ropeCoil",
+              "nailBox",
+              "glassPane",
+              "copperWire",
+              "cementBag",
+              "bandage",
+              "energyBar",
+              "canteen",
+              "lockpick",
+              "compass",
+              "brassCasing",
+              "arrowFlint",
+              "pistolRound",
+              "campfireKit"
+            ],
+            "removeCommand": ""
+          },
+          "custom": {
+            "items": [],
+            "removeCommand": ""
+          }
+        }
+      },
+      "quantityPerSquare": {
+        "type": "integer",
+        "title": "Items needed per square",
+        "minimum": 1,
+        "maximum": 100000,
+        "default": 1,
+        "description": "How many of an item a player must hold to mark its square."
+      },
+      "consumeItems": {
+        "type": "boolean",
+        "title": "Take the items",
+        "default": false,
+        "description": "When on, bingo check takes the items from the inventory to mark a square (needs a remove command for this game, e.g. Minecraft). A square is only marked after the game confirms the removal; games that send no answer text (Minecraft through Takaro) cannot confirm, so there the square is marked when the command runs without an error."
+      },
+      "removeSuccessPattern": {
+        "type": "string",
+        "title": "Remove success text",
+        "default": "^Removed (\\d+)",
+        "description": "Regex (case-sensitive) the game answers when the remove command worked. Its first group, or a number right after it, is the count taken (fewer = the rest is asked next check). Any other answer counts as 'maybe taken' and the square is not tried again for 15 minutes. An empty answer counts as taken (Minecraft through Takaro sends no text). Empty pattern = any answer without an error counts."
+      },
+      "removeNonePattern": {
+        "type": "string",
+        "title": "Remove 'nothing found' text",
+        "default": "^No items were found",
+        "description": "Regex (case-sensitive) the game answers when the player had none of the item. Then nothing was taken and the next check can try again."
+      },
+      "roundHours": {
+        "type": "integer",
+        "title": "Round length (hours)",
+        "minimum": 1,
+        "maximum": 2160,
+        "default": 168,
+        "description": "How long a round runs. 168 = one week. bingo start <hours> can set another length."
+      },
+      "autoRounds": {
+        "type": "boolean",
+        "title": "Start rounds automatically",
+        "default": false,
+        "description": "When on, a new round starts by itself when none is running (after the break below)."
+      },
+      "breakHours": {
+        "type": "integer",
+        "title": "Break between auto rounds (hours)",
+        "minimum": 0,
+        "maximum": 2160,
+        "default": 0,
+        "description": "Hours between the end of a round and the next automatic one."
+      },
+      "prizes": {
+        "type": "array",
+        "title": "Prizes per place",
+        "description": "Prize of the 1st, 2nd, 3rd... player with a full line (row, column or diagonal). Remove entries for fewer places.",
+        "maxItems": 10,
+        "items": {
+          "type": "object",
+          "title": "Place",
+          "description": "Prize for this place",
+          "properties": {
+            "currency": {
+              "type": "integer",
+              "title": "Currency",
+              "minimum": 0,
+              "maximum": 1000000000,
+              "default": 0
+            },
+            "items": {
+              "type": "array",
+              "title": "Items",
+              "maxItems": 10,
+              "default": [],
+              "items": {
+                "type": "object",
+                "required": [
+                  "item"
+                ],
+                "properties": {
+                  "item": {
+                    "type": "string",
+                    "title": "Item code",
+                    "minLength": 1
+                  },
+                  "amount": {
+                    "type": "integer",
+                    "title": "Amount",
+                    "minimum": 1,
+                    "maximum": 100000,
+                    "default": 1
+                  },
+                  "quality": {
+                    "type": "string",
+                    "title": "Quality",
+                    "default": ""
+                  }
+                }
+              }
+            }
+          }
+        },
+        "default": [
+          {
+            "currency": 1000,
+            "items": []
+          },
+          {
+            "currency": 500,
+            "items": []
+          },
+          {
+            "currency": 250,
+            "items": []
+          }
+        ]
+      },
+      "endWhenAllPlacesWon": {
+        "type": "boolean",
+        "title": "End the round when all places are won",
+        "default": true,
+        "description": "When off, the round runs until its end time (players can still go for the full card)."
+      },
+      "fullCardBonus": {
+        "type": "object",
+        "title": "Full card bonus",
+        "description": "Paid once to every player who marks all 9 squares. 0 and no items = off.",
+        "properties": {
+          "currency": {
+            "type": "integer",
+            "title": "Currency",
+            "minimum": 0,
+            "maximum": 1000000000,
+            "default": 250
+          },
+          "items": {
+            "type": "array",
+            "title": "Items",
+            "maxItems": 10,
+            "default": [],
+            "items": {
+              "type": "object",
+              "required": [
+                "item"
+              ],
+              "properties": {
+                "item": {
+                  "type": "string",
+                  "title": "Item code",
+                  "minLength": 1
+                },
+                "amount": {
+                  "type": "integer",
+                  "title": "Amount",
+                  "minimum": 1,
+                  "maximum": 100000,
+                  "default": 1
+                },
+                "quality": {
+                  "type": "string",
+                  "title": "Quality",
+                  "default": ""
+                }
+              }
+            }
+          }
+        },
+        "default": {
+          "currency": 250,
+          "items": []
+        }
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "uiSchema": {},
+  "permissions": [
+    {
+      "permission": "ITEM_BINGO_MANAGE",
+      "friendlyName": "Manage item bingo",
+      "description": "Lets staff start and stop bingo rounds (bingo start, bingo stop).",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "bingo": {
+      "trigger": "bingo",
+      "description": "Item bingo: show your card, check your inventory, winners, top list; staff start/stop rounds",
+      "helpText": "bingo = your card. bingo check = mark the items you hold. bingo winners = this round's winners. bingo top = most wins. Staff: bingo start [hours], bingo stop (also pauses automatic rounds).",
+      "function": "src/commands/bingo/index.js",
+      "arguments": [
+        {
+          "name": "action",
+          "type": "string",
+          "helpText": "card, check, winners, top, start, stop",
+          "position": 0,
+          "defaultValue": "card"
+        },
+        {
+          "name": "hours",
+          "type": "number",
+          "helpText": "Round length in hours for bingo start (optional)",
+          "position": 1,
+          "defaultValue": "0"
+        }
+      ]
+    }
+  },
+  "hooks": {},
+  "cronJobs": {
+    "round-tick": {
+      "temporalValue": "*/5 * * * *",
+      "description": "Every 5 minutes: ends rounds whose time is up and, with automatic rounds on, starts the next round.",
+      "function": "src/cronjobs/round-tick/index.js"
+    }
+  },
+  "functions": {
+    "bingo-helpers": {
+      "function": "src/functions/bingo-helpers.js"
+    }
+  },
+  "minTakaroVersion": "2.7.0"
+}
