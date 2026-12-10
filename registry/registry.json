@@ -179,9 +179,10 @@
     {
       "name": "community-fund",
       "description": "Community Fund — players contribute currency toward a shared goal. When the threshold is reached the fund resets and completion commands fire.",
-      "latestVersion": "1.0.0",
+      "latestVersion": "1.0.1",
       "versions": [
-        "1.0.0"
+        "1.0.0",
+        "1.0.1"
       ],
       "versionDetails": [
         {
@@ -191,6 +192,15 @@
             "chat.send",
             "console.execute"
           ]
+        },
+        {
+          "version": "1.0.1",
+          "sha256": "f4761cfbbad2be5821237a4afd667284f242609b05aac406da0ac6023ea1ff3c",
+          "requiredCapabilities": [
+            "chat.send",
+            "console.execute"
+          ],
+          "minTakaroVersion": "2.7.0"
         }
       ]
     },

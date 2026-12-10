@@ -1,11 +1,5 @@
 import { data, takaro, TakaroUserError, checkPermission } from '@takaro/helpers';
-import {
-  getFundTotal,
-  setFundTotal,
-  getFundCycle,
-  incrementFundCycle,
-  recordCompletion,
-} from './fund-helpers.js';
+import { addToFund, completeRounds, goalOf, getFundTotal, surelyNotApplied } from './fund-helpers.js';
 
 async function main() {
   const { pog, player, gameServerId, arguments: args, module: mod } = data;
@@ -32,97 +26,93 @@ async function main() {
     );
   }
 
-  const threshold = config.fundThreshold;
-  if (!threshold || threshold <= 0) {
+  const threshold = goalOf(config);
+  if (!threshold) {
     throw new TakaroUserError('The community fund is not currently configured. Please contact an admin.');
   }
 
-  // pog.currency is fetched at command dispatch time; the deduct API will also reject if insufficient,
-  // so this check is a fast-fail convenience, not a hard guarantee.
+  // pog.currency is the balance at dispatch time; the deduct API also refuses an amount the player lacks.
   if (pog.currency < amount) {
     throw new TakaroUserError(
       `You don't have enough currency. You have ${pog.currency} but tried to contribute ${amount}.`,
     );
   }
 
-  // Read fund total FIRST, compute new total, update fund THEN deduct currency.
-  // This ordering ensures that if the fund update fails, no currency is deducted (player keeps money).
-  // If currency deduction fails after the fund update, we log the inconsistency — the fund will be
-  // slightly over-counted, which is far preferable to the player losing money without fund credit.
-  //
-  // This read-modify-write is not atomic. If two players contribute simultaneously, both may
-  // read the same currentTotal and one contribution could be lost. This is an accepted limitation
-  // of the Takaro variable storage platform (no atomic increment API).
-  const currentTotal = await getFundTotal(gameServerId, moduleId);
-  const newTotal = currentTotal + amount;
-
-  console.log(`Fund contribution: player=${player.name}, amount=${amount}, previousTotal=${currentTotal}, newTotal=${newTotal}, threshold=${threshold}`);
-
-  // Returns true if deduction succeeded, false if it failed (player keeps their currency).
-  async function deductPlayerCurrency(deductAmount) {
-    try {
-      await takaro.playerOnGameserver.playerOnGameServerControllerDeductCurrency(gameServerId, pog.playerId, {
-        currency: deductAmount,
-      });
-      return true;
-    } catch (deductErr) {
-      console.error(`Fund: currency deduction failed for player ${player.name} (amount=${deductAmount}). Fund total was already updated. Error: ${deductErr}`);
-      return false;
+  // Take the money first, then add it to the pot with an atomic increment. The pot is never read and
+  // rewritten here, so a parallel /fund or an outside payment into the pot (wealth-tax) is never lost.
+  try {
+    await takaro.playerOnGameserver.playerOnGameServerControllerDeductCurrency(gameServerId, pog.playerId, {
+      currency: amount,
+    });
+  } catch (err) {
+    if (surelyNotApplied(err)) {
+      console.error(`Fund: currency deduction refused for player ${player.name} (amount=${amount}). Error: ${err}`);
+      throw new TakaroUserError(`Could not take ${amount} from your balance. Nothing was contributed.`);
     }
+    console.error(`Fund: UNCLEAR whether ${amount} was taken from ${player.name}; not added to the pot. Error: ${err}`);
+    throw new TakaroUserError(`Your ${amount} may have been taken, but it did not reach the fund. Please ask an admin to check.`);
   }
 
-  if (newTotal >= threshold) {
-    // Carry overshoot forward instead of discarding excess
-    const carryover = newTotal - threshold;
+  let newTotal;
+  try {
+    newTotal = await addToFund(gameServerId, moduleId, amount);
+  } catch (err) {
+    if (!surelyNotApplied(err)) {
+      // Unclear (timeout, 5xx): the money may be in the pot already. A refund could create money.
+      console.error(`Fund: UNCLEAR whether ${amount} from ${player.name} reached the pot; not refunded. Error: ${err}`);
+      throw new TakaroUserError(`Your ${amount} was taken, but the fund did not confirm it. Please ask an admin to check.`);
+    }
+    console.error(`Fund: the pot refused ${amount} from ${player.name}, refunding. Error: ${err}`);
+    try {
+      await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, pog.playerId, {
+        currency: amount,
+      });
+    } catch (refundErr) {
+      console.error(`Fund: REFUND FAILED for ${player.name} (amount=${amount}). Error: ${refundErr}`);
+      throw new TakaroUserError(`The fund could not take your ${amount} and the refund failed. Please contact an admin.`);
+    }
+    throw new TakaroUserError('The community fund could not take your contribution right now. You were refunded.');
+  }
 
-    // Update fund total BEFORE deducting currency
-    await setFundTotal(gameServerId, moduleId, carryover);
-    const newCycle = await incrementFundCycle(gameServerId, moduleId);
-    await recordCompletion(gameServerId, moduleId, newCycle, player.name);
+  console.log(`Fund contribution: player=${player.name}, amount=${amount}, newTotal=${newTotal}, threshold=${threshold}`);
 
-    const deductionSucceeded = await deductPlayerCurrency(amount);
+  // The money is in the pot now: nothing below may make the command look failed (the player would pay again).
+  try {
+    await reportContribution(pog, player, gameServerId, moduleId, config, amount, newTotal, threshold);
+  } catch (err) {
+    console.error(`Fund: contribution of ${amount} by ${player.name} is in the pot, but the reply failed. Error: ${err}`);
+    try {
+      await pog.pm(`You contributed ${amount} to the community fund.`);
+    } catch {
+      // nothing more to do
+    }
+  }
+}
 
-    const completionMsg = config.completionMessage.replace('{threshold}', String(threshold));
+async function reportContribution(pog, player, gameServerId, moduleId, config, amount, newTotal, threshold) {
+  const rounds = newTotal >= threshold ? await completeRounds(gameServerId, moduleId, config, player.name) : [];
+
+  if (rounds.length > 0) {
+    const round = rounds[rounds.length - 1];
+    await pog.pm(
+      `You contributed ${amount} to the community fund. The community fund goal has been met! A new round begins.${round !== null ? ` (Round #${round})` : ''}`,
+    );
+    return;
+  }
+
+  // Another command may just have completed the round: show the pot as it is now.
+  const current = newTotal >= threshold ? await getFundTotal(gameServerId, moduleId) : newTotal;
+  const shown = Math.max(0, Math.min(current, threshold));
+  const percent = Math.floor((shown / threshold) * 100);
+  // Below 0 only after a lost put-back: say so instead of silently filling the hole.
+  const warn = current < 0 ? ' The fund total needs an admin to check it.' : '';
+  await pog.pm(`You contributed ${amount} to the community fund. Current total: ${shown}/${threshold} (${percent}%).${warn}`);
+
+  if (config.broadcastContributions) {
     await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-      message: completionMsg,
+      message: `${player.name} contributed ${amount} to the community fund! Total: ${shown}/${threshold} (${percent}%)`,
       opts: {},
     });
-
-    // Fire-and-forget: completion commands are best-effort. Failures are logged to Takaro's
-    // execution logs but do not interrupt the player's contribution flow or block the fund reset.
-    // Admins can review logs if a command silently failed.
-    const completionCommands = config.completionCommands || [];
-    for (const cmd of completionCommands) {
-      try {
-        await takaro.gameserver.gameServerControllerExecuteCommand(gameServerId, { command: cmd });
-      } catch (cmdErr) {
-        console.error(`Fund completion: failed to execute completion command "${cmd}". Error: ${cmdErr}`);
-      }
-    }
-
-    const deductionNote = deductionSucceeded ? '' : ' (Note: currency deduction encountered an issue — please contact an admin)';
-    await pog.pm(
-      `You contributed ${amount} to the community fund. The community fund goal has been met! A new round begins. (Round #${newCycle})${deductionNote}`,
-    );
-  } else {
-    // Update fund total BEFORE deducting currency
-    await setFundTotal(gameServerId, moduleId, newTotal);
-
-    const deductionSucceeded = await deductPlayerCurrency(amount);
-
-    const percent = Math.floor((newTotal / threshold) * 100);
-
-    const deductionNote = deductionSucceeded ? '' : ' (Note: currency deduction encountered an issue — please contact an admin)';
-    await pog.pm(
-      `You contributed ${amount} to the community fund. Current total: ${newTotal}/${threshold} (${percent}%).${deductionNote}`,
-    );
-
-    if (config.broadcastContributions) {
-      await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
-        message: `${player.name} contributed ${amount} to the community fund! Total: ${newTotal}/${threshold} (${percent}%)`,
-        opts: {},
-      });
-    }
   }
 }
 
