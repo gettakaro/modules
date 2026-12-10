@@ -440,6 +440,7 @@ const tests = [
       }));
       await ok(this, this.runCronJob('closeLiveRound'));
       expect(balance(this, bob(this))).to.equal(0);
+      expect(broadcasts(this)).to.include('Points: Bob +6 (6 Dukes pending).');
       expect(Number(rows(this, 'minigames_owed')[0]!.value)).to.equal(6);
       await ok(this, this.runCronJob('closeLiveRound'));
       expect(balance(this, bob(this))).to.equal(6);
@@ -575,13 +576,13 @@ const tests = [
 
   createModuleTest({
     ...BASE,
-    name: 'a currency payout that may have failed shows as pending, not as paid',
+    name: 'a currency payout that may have failed is not shown as paid or pending',
     userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
     test: async function () {
       this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.onFirstCall().rejects(new Error('timeout of 10000ms exceeded'));
       seedRound(this, counting({ count: 3, step: 3, lastMoveAt: iso(-120), scores: { [bob(this).player.id]: { name: 'Bob', points: 6, moves: 3 } } }));
       await ok(this, this.runCronJob('closeLiveRound'));
-      expect(broadcasts(this)).to.include('Points: Bob +6 (6 Dukes pending).');
+      expect(broadcasts(this)).to.include('Points: Bob +6 (Dukes payout failed, tell an admin).');
     },
   }),
 
@@ -610,6 +611,28 @@ const tests = [
       void results;
       expect(rows(this, ROUND_KEY)).to.have.length(1);
       expect(broadcasts(this).filter((m) => m.startsWith('COUNTING!'))).to.have.length(1);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'ending a round whose payout row was already saved clears the round and pays nobody twice',
+    userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
+    test: async function () {
+      seedRound(this, counting({ count: 2, step: 2, lastMoveAt: iso(-120), scores: { [bob(this).player.id]: { name: 'Bob', points: 4, moves: 2 } } }));
+      this.variables.insert({
+        key: 'minigames_payout:r-counting',
+        value: JSON.stringify({ roundId: 'r-counting', game: 'counting', createdAt: iso(-10), entries: [{ playerId: bob(this).player.id, name: 'Bob', points: 4 }] }),
+        gameServerId: this.gameServerId, moduleId: this.moduleId,
+      });
+      await ok(this, this.runCronJob('closeLiveRound'));
+      expect(round(this)).to.equal(null);
+      expect(balance(this, bob(this))).to.equal(0); // not yet: the leftover is 10s old
+      const p = rows(this, 'minigames_payout:r-counting')[0]!;
+      p.value = JSON.stringify({ ...JSON.parse(p.value), createdAt: iso(-180) });
+      await ok(this, this.runCronJob('closeLiveRound'));
+      await ok(this, this.runCronJob('closeLiveRound'));
+      expect(balance(this, bob(this))).to.equal(4);
     },
   }),
 ];

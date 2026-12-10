@@ -21,6 +21,7 @@ They are **off by default**. Switch them on under `games` (`wordchain`, `countin
 - `/minigamesskiproundnow` on a party round pays the points already earned, without end bonus or penalty.
 - Leaderboards: `/minigamestop wordchain|counting|hotpotato`.
 - Set `wordChainUseWordList` to only accept words from the `minigames_content_wordlist` variable.
+- If the potato holder disconnects, the potato jumps to a random online player, who always gets at least the minimum fuse.
 - An untouched potato blows at the first `closeLiveRound` tick (every minute) after its fuse; a pass after
   the fuse blows it at once.
 
@@ -38,7 +39,7 @@ Set `triviaQuestionSource` to `custom` to use only your own question bank and ma
 - New party rounds: **Word chain**, **Counting** (with a server record) and **Hot potato** (`/potato`). Off by default.
 - Every live round now pays **exactly once**: two correct answers at the same moment, or an answer racing the
   close cron, can no longer both win.
-- A failed currency payout is booked as owed and retried by the `closeLiveRound` cron instead of being lost.
+- A refused currency payout is booked as owed and retried by the `closeLiveRound` cron. A payout that may have gone through (timeout, 5xx) is logged as `CHECK BY HAND` and never retried, so it can't pay twice.
 - Config fields have titles. Existing 1.0.0 configs keep working unchanged.
 
 ### 1.0.0

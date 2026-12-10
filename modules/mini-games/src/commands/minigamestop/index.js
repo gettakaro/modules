@@ -32,7 +32,11 @@ async function main() {
     hotpotato: 'topHotpotato',
   };
 
-  const board = cache[keyMap[category]] ?? [];
+  if (!Array.isArray(cache[keyMap[category]])) {
+    await pog.pm(`📊 The ${category} leaderboard is still being built. Try again in a few minutes.`);
+    return;
+  }
+  const board = cache[keyMap[category]];
 
   if (board.length === 0) {
     await pog.pm(`📊 No entries in the ${category} leaderboard yet.`);

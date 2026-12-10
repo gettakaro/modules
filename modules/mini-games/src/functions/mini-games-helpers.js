@@ -239,13 +239,16 @@ export async function awardPoints({ gameServerId, moduleId, pog, game, points, c
   // Currency conversion — skip if no points earned
   let currencyPaid = 0;
   let currencyPending = 0;
+  let currencyUnclear = 0;
   if (actualPoints > 0) {
     const rate = config.pointsToCurrencyRate ?? 0;
     if (rate > 0) {
       const amount = Math.round(actualPoints * rate);
       if (amount > 0) {
-        if (await payCurrencyOrOwe(gameServerId, moduleId, pog.playerId, amount)) currencyPaid = amount;
-        else currencyPending = amount;
+        const result = await payCurrencyOrOwe(gameServerId, moduleId, pog.playerId, amount);
+        if (result === 'paid') currencyPaid = amount;
+        else if (result === 'owed') currencyPending = amount;
+        else currencyUnclear = amount;
       }
     }
   }
@@ -268,7 +271,7 @@ export async function awardPoints({ gameServerId, moduleId, pog, game, points, c
     }
   }
 
-  return { actualPoints, currencyPaid, currencyPending, newTotal: stats.totalPoints, boostedPoints, multiplier, cappedByDaily, clippedByDaily };
+  return { actualPoints, currencyPaid, currencyPending, currencyUnclear, newTotal: stats.totalPoints, boostedPoints, multiplier, cappedByDaily, clippedByDaily };
 }
 
 export async function updateWordleStreak(gameServerId, moduleId, playerId, solved) {
@@ -624,7 +627,10 @@ export function roundKey(round) {
  * Only one caller gets a slot, so a round changes one step at a time and pays exactly once.
  */
 export async function takeRoundSlot(gameServerId, moduleId, round, step) {
-  return takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(round)}:${step}`);
+  // The gate must outlive the round it guards (a classic round can be open longer than an hour).
+  const endsAt = new Date(round.hardEndAt ?? round.expiresAt ?? 0).getTime();
+  const ttl = Math.max(GATE_TTL_MS, (Number.isFinite(endsAt) ? endsAt - Date.now() : 0) + GATE_TTL_MS);
+  return takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(round)}:${step}`, ttl);
 }
 
 /** The active round together with its variable id, or null. */
@@ -665,33 +671,37 @@ async function bumpOwed(gameServerId, moduleId, playerId, amount) {
   return Number(res.data.data.value);
 }
 
-/** True when an API error proves the request was refused (4xx other than 408/409/429) or never sent. */
+/** True when an API error proves the request was refused (4xx other than 408/409) or never sent. */
 function surelyNotApplied(err) {
   const status = Number(err?.response?.status ?? err?.status);
-  if (Number.isFinite(status) && status > 0) return status >= 400 && status < 500 && ![408, 409, 429].includes(status);
+  if (Number.isFinite(status) && status > 0) return status >= 400 && status < 500 && ![408, 409].includes(status);
   return ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(err?.code);
 }
 
-/** Pays currency. If the call fails the amount is booked as owed and the closeLiveRound cron retries it. */
+/**
+ * Pays currency. Returns 'paid', 'owed' (refused for sure: booked, the closeLiveRound cron retries it) or
+ * 'unknown' (may have gone through: logged for a human, never retried so it can't pay twice).
+ */
 export async function payCurrencyOrOwe(gameServerId, moduleId, playerId, amount) {
-  if (!(amount > 0)) return true;
+  if (!(amount > 0)) return 'paid';
   try {
     await takaro.playerOnGameserver.playerOnGameServerControllerAddCurrency(gameServerId, playerId, { currency: amount });
-    return true;
+    return 'paid';
   } catch (err) {
     if (!surelyNotApplied(err)) {
       // Timeout or 5xx: the server may have paid already. Retrying could pay twice, so leave it to a human.
       console.error(`miniGames: CHECK BY HAND: paying ${amount} currency to player ${playerId} may or may not have gone through: ${err?.message ?? err}`);
-      return false;
+      return 'unknown';
     }
     console.error(`miniGames: paying ${amount} to ${playerId} failed (${err?.message ?? err}), booking it as owed`);
   }
   try {
     await bumpOwed(gameServerId, moduleId, playerId, amount);
+    return 'owed';
   } catch (err) {
-    console.error(`miniGames: LOST ${amount} currency for player ${playerId}, pay by hand: ${err?.message ?? err}`);
+    console.error(`miniGames: CHECK BY HAND: LOST ${amount} currency for player ${playerId}, pay by hand: ${err?.message ?? err}`);
+    return 'unknown';
   }
-  return false;
 }
 
 /** Retries owed payouts. Takes the amount off first: a parallel run sees a negative value and backs off. */
@@ -1233,9 +1243,7 @@ export async function settlePartyRound({ gameServerId, moduleId, config, row, re
     if (Date.now() > roundDeadline(round) + STUCK_ROUND_GRACE_MS
       && await takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(round)}:stuck`, 5 * 60 * 1000)) {
       console.error(`miniGames: ${round.game} round ${round.id} stuck past its deadline, ending it and paying what was earned`);
-      if (await finishPartyRound({ gameServerId, moduleId, config, row, reason: 'error', breaker: null })) return true;
-      // Its payout was already saved by the caller that got stuck: only the round row is left to remove.
-      await deleteWithRetry(row.id);
+      return finishPartyRound({ gameServerId, moduleId, config, row, reason: 'error', breaker: null });
     }
     return false;
   }
@@ -1255,6 +1263,12 @@ async function finishPartyRound({ gameServerId, moduleId, config, row, reason, b
   const entries = Object.entries(scores).map(([playerId, s]) => ({ playerId, name: s.name, points: s.points }));
   const payout = { roundId: roundKey(round), game: round.game, entries, createdAt: new Date().toISOString() };
   const payoutRowId = await createPayoutRow(gameServerId, moduleId, payout);
+  if (payoutRowId === 'exists') {
+    // Only a caller holding this round's next slot (or its stuck gate) gets here, so the payout row is from
+    // an earlier try (e.g. a create that timed out but saved). The cron pays it; just clear the round.
+    await deleteWithRetry(row.id);
+    return true;
+  }
   if (!payoutRowId) return false;
 
   // 2. End the round. Points are safe in the payout row now, so a failed delete can't lose them.
@@ -1331,7 +1345,7 @@ async function createPayoutRow(gameServerId, moduleId, payout) {
       const existing = await takaro.variable.variableControllerSearch({
         filters: { key: [key], gameServerId: [gameServerId], moduleId: [moduleId] },
       }).catch(() => null);
-      if (existing?.data?.data?.length > 0) return null;
+      if (existing?.data?.data?.length > 0) return 'exists';
       console.error(`miniGames: saving payout of round ${payout.roundId} failed (try ${attempt + 1}): ${err?.message ?? err}`);
     }
   }
@@ -1357,42 +1371,55 @@ async function deleteWithRetry(rowId) {
  * Each player has a paid gate. If paying a player fails, the gate is released and the payout row is kept,
  * so the closeLiveRound cron retries that player; the row is deleted once every player is done.
  */
-async function payPartyPayout({ gameServerId, moduleId, config, payout, rowId }) {
+async function payPartyPayout({ gameServerId, moduleId, config, payout, rowId, leftover = false }) {
   const paid = [];
   let allDone = true;
   let currencyName = null;
   for (const e of payout.entries) {
     const gateKey = `minigames_paid:${payout.roundId}:${e.playerId}`;
-    if (!(await takeGate(gameServerId, moduleId, gateKey, PAID_GATE_TTL_MS))) continue;
-    let res = null;
+    const doneKey = `minigames_paidok:${payout.roundId}:${e.playerId}`;
+    if (!(await takeGate(gameServerId, moduleId, gateKey, PAID_GATE_TTL_MS))) {
+      if (leftover && !(await getVariable(gameServerId, moduleId, doneKey))) {
+        console.error(`miniGames: CHECK BY HAND: payout of ${e.points} ${payout.game} points to player ${e.playerId} (round ${payout.roundId}) was started but never confirmed`);
+      }
+      continue;
+    }
+    let pog;
     try {
-      if (e.points > 0) {
-        const pog = await findPogByPlayerId(gameServerId, e.playerId);
-        if (!pog) {
-          console.error(`miniGames: ${payout.game} payout of ${e.points} points skipped, player ${e.playerId} is not on this server`);
+      pog = e.points > 0 ? await findPogByPlayerId(gameServerId, e.playerId) : null;
+    } catch (err) {
+      // Nothing was written yet: safe to retry later.
+      console.error(`miniGames: ${payout.game} payout to ${e.playerId} failed before paying, retrying later: ${err?.message ?? err}`);
+      allDone = false;
+      await releaseGate(gameServerId, moduleId, gateKey);
+      continue;
+    }
+    let res = null;
+    if (e.points > 0 && !pog) {
+      console.error(`miniGames: ${payout.game} payout of ${e.points} points skipped, player ${e.playerId} is not on this server`);
+    } else if (pog) {
+      try {
+        res = await awardPoints({ gameServerId, moduleId, pog, game: payout.game, points: e.points, config, playerName: e.name });
+      } catch (err) {
+        if (err instanceof TakaroUserError) {
+          console.log(`miniGames: ${payout.game} payout to ${e.playerId} skipped: ${err.message}`); // banned
         } else {
-          res = await awardPoints({ gameServerId, moduleId, pog, game: payout.game, points: e.points, config, playerName: e.name });
+          // Part of it may be saved already; a retry could count it twice.
+          console.error(`miniGames: CHECK BY HAND: ${payout.game} payout of ${e.points} points to player ${e.playerId} failed halfway: ${err?.message ?? err}`);
         }
       }
-    } catch (err) {
-      if (err instanceof TakaroUserError) {
-        console.log(`miniGames: ${payout.game} payout to ${e.playerId} skipped: ${err.message}`); // banned
-      } else {
-        console.error(`miniGames: ${payout.game} payout of ${e.points} points to ${e.playerId} failed, retrying later: ${err?.message ?? err}`);
-        allDone = false;
-        await releaseGate(gameServerId, moduleId, gateKey);
-        continue;
-      }
     }
+    try { await takeGate(gameServerId, moduleId, doneKey, PAID_GATE_TTL_MS); } catch { /* only used for the leftover log */ }
     try { await recordPlay(gameServerId, moduleId, e.playerId, payout.game); } catch (err) {
       console.error(`miniGames: recordPlay for ${e.playerId} failed: ${err?.message ?? err}`);
     }
     if (res) {
       let note = `${e.name} +${res.actualPoints}`;
-      const amount = res.currencyPaid || res.currencyPending;
-      if (amount > 0) {
+      if (res.currencyPaid > 0 || res.currencyPending > 0 || res.currencyUnclear > 0) {
         currencyName = currencyName ?? await getSettingValue(gameServerId, 'currencyName', 'currency');
-        note += res.currencyPaid > 0 ? ` (${amount} ${currencyName})` : ` (${amount} ${currencyName} pending)`;
+        if (res.currencyPaid > 0) note += ` (${res.currencyPaid} ${currencyName})`;
+        else if (res.currencyPending > 0) note += ` (${res.currencyPending} ${currencyName} pending)`;
+        else note += ` (${currencyName} payout failed, tell an admin)`;
       }
       paid.push(note);
     }
@@ -1423,9 +1450,16 @@ export async function finishLeftoverPayouts(gameServerId, moduleId, config) {
     if (!row.key.startsWith(PAYOUT_KEY_PREFIX)) continue;
     let payout;
     try { payout = JSON.parse(row.value); } catch { continue; }
-    if (Date.now() - new Date(payout.createdAt).getTime() < 2 * 60 * 1000) continue;
+    const ageMs = Date.now() - new Date(payout.createdAt).getTime();
+    if (ageMs < 2 * 60 * 1000) continue;
+    if (ageMs > 24 * 60 * 60 * 1000) {
+      // Paid gates last 2 days; stop well before they expire so nobody is ever paid twice.
+      console.error(`miniGames: CHECK BY HAND: giving up on payout of round ${payout.roundId}: ${row.value}`);
+      await deleteWithRetry(row.id);
+      continue;
+    }
     console.error(`miniGames: finishing leftover payout of round ${payout.roundId}`);
-    await payPartyPayout({ gameServerId, moduleId, config, payout, rowId: row.id });
+    await payPartyPayout({ gameServerId, moduleId, config, payout, rowId: row.id, leftover: true });
   }
 }
 
