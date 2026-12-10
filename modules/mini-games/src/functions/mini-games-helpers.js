@@ -1100,6 +1100,8 @@ export async function handlePartyChat({ gameServerId, moduleId, config, player, 
   }
   // Normal chat that happens to be one word: only words with the right first letter are moves.
   if (round.game === 'wordchain' && text[0] !== round.nextLetter) return;
+  // The number that was just counted: someone typed it at the same moment and lost the race. Not a mistake.
+  if (round.game === 'counting' && round.count > 0 && Number(text) === round.count) return;
 
   const pog = await findPogByPlayerId(gameServerId, player.id);
   if (!(await isEligible(gameServerId, moduleId, config, pog))) return;

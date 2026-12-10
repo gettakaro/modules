@@ -183,6 +183,23 @@ const tests = [
 
   createModuleTest({
     ...BASE,
+    name: 'counting: the same number arriving just after it was counted is ignored, not a break',
+    userConfig: { games: ALL_PARTY_ON },
+    test: async function () {
+      seedRound(this, counting());
+      await ok(this, chat(this, ann(this), '1'));
+      await ok(this, chat(this, bob(this), '1')); // lost the race by a moment
+      const r = round(this);
+      expect(r.count).to.equal(1);
+      expect(r.step).to.equal(1);
+      expect(broadcasts(this).filter((m) => m.startsWith('COUNTING broken'))).to.deep.equal([]);
+      await ok(this, chat(this, bob(this), '2'));
+      expect(round(this).count).to.equal(2);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
     name: 'counting: idle round ends once even with two close crons at the same time, record kept if higher',
     userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
     setup: function () {
