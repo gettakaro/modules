@@ -677,6 +677,53 @@ const tests = [
       expect(all.filter((m: string) => m.startsWith('Options: '))).to.have.length(1);
     },
   }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'an expired step lock can be taken again, so a crashed move does not freeze the round',
+    userConfig: { games: ALL_PARTY_ON },
+    test: async function () {
+      seedRound(this, counting());
+      this.variables.insert({ key: 'minigames_slot:r-counting:1', value: '1', expiresAt: iso(-1), gameServerId: this.gameServerId, moduleId: this.moduleId });
+      await ok(this, chat(this, ann(this), '1'));
+      expect(round(this).count).to.equal(1);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'a round that already ended (row left behind) is only cleared: no second penalty, no second payout',
+    userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
+    test: async function () {
+      seedStats(this, ann(this).player.id, 100);
+      seedRound(this, potato(this, { explodeAt: iso(-1), hardEndAt: iso(-1), scores: { [bob(this).player.id]: { name: 'Bob', points: 5, moves: 1 } } }));
+      this.variables.insert({ key: 'minigames_ended:r-hotpotato', value: '1', expiresAt: iso(3600), gameServerId: this.gameServerId, moduleId: this.moduleId });
+      await ok(this, this.runCronJob('closeLiveRound'));
+      expect(round(this)).to.equal(null);
+      expect(broadcasts(this)).to.deep.equal([]);
+      expect(stats(this, ann(this).player.id).totalPoints).to.equal(100);
+      expect(balance(this, bob(this))).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'trivia: emoji are stripped and emoji-only options are dropped',
+    userConfig: { triviaQuestionSource: 'custom', games: { trivia: true, scramble: false, mathrace: false, reactionrace: false } },
+    setup: function () {
+      this.variables.insert({
+        key: 'minigames_content_trivia',
+        value: JSON.stringify({ questions: [{ question: 'Which planet has rings? ⭐', options: ['Saturn ⭐', '\u{1F34E}', 'Mars'], answerIndex: 0 }] }),
+        gameServerId: this.gameServerId, moduleId: this.moduleId,
+      });
+    },
+    test: async function () {
+      await ok(this, cmd(this, ann(this), 'minigamesfirenow', { game: 'trivia' }));
+      expect(broadcasts(this)[0]).to.equal('TRIVIA: Which planet has rings?');
+      expect(broadcasts(this)[1]).to.match(/^Options: (Saturn, Mars|Mars, Saturn) - \/answer <choice> \(60s\)$/);
+      expect(round(this).answer).to.equal('Saturn');
+    },
+  }),
 ];
 
 describe('mini-games party modes', () => {

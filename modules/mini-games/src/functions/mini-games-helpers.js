@@ -446,7 +446,10 @@ function opSymbol(op) {
 
 /** One line of plain chat text: no line breaks, no emoji or other characters outside the basic plane. */
 export function chatSafe(text) {
-  return String(text ?? '').replace(/[\u{10000}-\u{10FFFF}\u2600-\u27BF\uFE0F]/gu, '').replace(/\s+/g, ' ').trim();
+  return String(text ?? '')
+    .replace(/[\p{Extended_Pictographic}\u{10000}-\u{10FFFF}\u200D\u20E3\uFE0F]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function newRoundId() {
@@ -574,7 +577,11 @@ export async function buildAndFireLiveRound(gameServerId, moduleId, config, forc
     // Content comes from admins or OpenTDB: keep it one line and free of emoji for 7D2D chat.
     questionData.question = chatSafe(questionData.question);
     questionData.answer = chatSafe(questionData.answer);
-    questionData.incorrectAnswers = (questionData.incorrectAnswers ?? []).map(chatSafe);
+    questionData.incorrectAnswers = (questionData.incorrectAnswers ?? []).map(chatSafe).filter(Boolean);
+    if (!questionData.question || !questionData.answer) {
+      console.error('miniGames: trivia question or answer is empty after cleaning (emoji only?), skipping this round');
+      return null;
+    }
 
     let displayedOptions = null;
     let announcement;
@@ -600,9 +607,10 @@ export async function buildAndFireLiveRound(gameServerId, moduleId, config, forc
       expiresAt,
     };
     await setActiveRound(gameServerId, moduleId, round);
-    // The first line must arrive (a round nobody saw is useless): let it throw like the other games.
-    await takaro.gameserver.gameServerControllerSendMessage(gameServerId, { message: announcement[0], opts: {} });
-    for (const line of announcement.slice(1)) await sendBroadcast(gameServerId, line);
+    // Every line must arrive (question + options): let it throw like the other games.
+    for (const line of announcement) {
+      await takaro.gameserver.gameServerControllerSendMessage(gameServerId, { message: line, opts: {} });
+    }
   }
 
   return round ?? null;
@@ -660,9 +668,13 @@ export async function takePartySlot(gameServerId, moduleId, row, step) {
     console.error(`miniGames: ${row.round.game} step ${step} skipped, this caller read the round too long ago`);
     return false;
   }
-  if (!(await takeGate(gameServerId, moduleId, `minigames_slot:${roundKey(row.round)}:${step}`, PARTY_SLOT_TTL_MS))) return false;
+  const key = `minigames_slot:${roundKey(row.round)}:${step}`;
+  if (!(await takeGate(gameServerId, moduleId, key, PARTY_SLOT_TTL_MS))) return false;
   if (!isFreshRead(row)) {
+    // Give the lock back so the round doesn't freeze. Safe: if this step was already written, fresh
+    // callers work on the next step anyway.
     console.error(`miniGames: ${row.round.game} step ${step} dropped, this caller read the round too long ago`);
+    await releaseGate(gameServerId, moduleId, key);
     return false;
   }
   return true;
@@ -1120,6 +1132,10 @@ export async function handlePartyChat({ gameServerId, moduleId, config, player, 
 
   const step = round.step + 1;
   if (!(await takePartySlot(gameServerId, moduleId, row, step))) return; // someone else moved first
+  if (Date.now() >= roundDeadline(round)) {
+    await settlePartyRound({ gameServerId, moduleId, config, row, reason: 'timeout', slotTaken: true });
+    return;
+  }
 
   if (round.game === 'counting' && Number(text) !== round.count + 1) {
     await settlePartyRound({
@@ -1182,6 +1198,17 @@ export async function passPotato({ gameServerId, moduleId, config, pog, player, 
   if (candidates.length === 0) throw new TakaroUserError('Nobody else online can catch the potato.');
   const target = pickByName(candidates, targetQuery);
 
+  // The player lookup can be slow on big servers: work from a fresh copy of the round.
+  const freshRow = await getActiveRoundRow(gameServerId, moduleId);
+  if (!freshRow || freshRow.id !== row.id || freshRow.round.id !== round.id
+    || freshRow.round.step !== round.step || freshRow.round.holderId !== player.id) {
+    throw new TakaroUserError('The potato already moved. Try again.');
+  }
+  return finishPass({ gameServerId, moduleId, config, pog, player, prefix, target, row: freshRow });
+}
+
+async function finishPass({ gameServerId, moduleId, config, pog, player, prefix, target, row }) {
+  const { round } = row;
   const step = round.step + 1;
   if (!(await takePartySlot(gameServerId, moduleId, row, step))) {
     throw new TakaroUserError('The potato already moved. Try again.');
@@ -1297,7 +1324,18 @@ async function finishPartyRound({ gameServerId, moduleId, config, row, reason, b
   // 1. Save what everybody earned. The payout key is unique per round, so only one caller gets here.
   const entries = Object.entries(scores).map(([playerId, s]) => ({ playerId, name: s.name, points: s.points }));
   const payout = { roundId: roundKey(round), game: round.game, entries, createdAt: new Date().toISOString() };
+  const endedKey = `minigames_ended:${roundKey(round)}`;
+  if (await getVariable(gameServerId, moduleId, endedKey)) {
+    // Already ended (its row survived a failed delete): just remove the row, never pay or penalise again.
+    await deleteWithRetry(row.id);
+    return true;
+  }
   const payoutRowId = await createPayoutRow(gameServerId, moduleId, payout);
+  if (payoutRowId && payoutRowId !== 'exists') {
+    try { await takeGate(gameServerId, moduleId, endedKey, PAID_GATE_TTL_MS); } catch (err) {
+      console.error(`miniGames: could not mark round ${round.id} as ended: ${err?.message ?? err}`);
+    }
+  }
   if (payoutRowId === 'exists') {
     // Only a caller holding this round's next slot (or its stuck gate) gets here, so the payout row is from
     // an earlier try (e.g. a create that timed out but saved). The cron pays it; just clear the round.
