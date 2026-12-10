@@ -580,7 +580,7 @@
         },
         {
           "version": "1.1.0",
-          "sha256": "62b79302c78576a79ed4422e10656ff322b1d8ab187f2e6ce7274ae9f84ed84b",
+          "sha256": "5f55f667fbb3de5350a1026f0fd3202c466c671db15358250428028bcfaf2bde",
           "requiredCapabilities": [
             "chat.send"
           ]

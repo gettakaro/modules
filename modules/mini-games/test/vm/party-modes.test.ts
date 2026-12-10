@@ -545,6 +545,73 @@ const tests = [
       expect(round(this).game).to.equal('mathrace');
     },
   }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'a player whose payout fails is retried by the cron, the others are paid once',
+    userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
+    test: async function () {
+      seedRound(this, counting({ count: 4, step: 4, lastMoveAt: iso(-120), scores: {
+        [ann(this).player.id]: { name: 'Ann', points: 4, moves: 2 },
+        [bob(this).player.id]: { name: 'Bob', points: 4, moves: 2 },
+      } }));
+      // Bob's player lookup fails once.
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerSearch!
+        .withArgs({ filters: { gameServerId: [this.gameServerId], playerId: [bob(this).player.id] }, limit: 1 })
+        .onFirstCall().rejects(new Error('HTTP 503'));
+      await ok(this, this.runCronJob('closeLiveRound'));
+      expect(balance(this, ann(this))).to.equal(4);
+      expect(balance(this, bob(this))).to.equal(0);
+      expect(rows(this, 'minigames_payout:r-counting')).to.have.length(1);
+      // The leftover payout is picked up once it is 2 minutes old.
+      const p = rows(this, 'minigames_payout:r-counting')[0]!;
+      p.value = JSON.stringify({ ...JSON.parse(p.value), createdAt: iso(-180) });
+      await Promise.all([this.runCronJob('closeLiveRound'), this.runCronJob('closeLiveRound')]);
+      expect(balance(this, ann(this))).to.equal(4);
+      expect(balance(this, bob(this))).to.equal(4);
+      expect(rows(this, 'minigames_payout:r-counting')).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'a currency payout that may have failed shows as pending, not as paid',
+    userConfig: { games: ALL_PARTY_ON, pointsToCurrencyRate: 1 },
+    test: async function () {
+      this.client.stubs.playerOnGameserver.playerOnGameServerControllerAddCurrency!.onFirstCall().rejects(new Error('timeout of 10000ms exceeded'));
+      seedRound(this, counting({ count: 3, step: 3, lastMoveAt: iso(-120), scores: { [bob(this).player.id]: { name: 'Bob', points: 6, moves: 3 } } }));
+      await ok(this, this.runCronJob('closeLiveRound'));
+      expect(broadcasts(this)).to.include('Points: Bob +6 (6 Dukes pending).');
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'hot potato: a holder leaving just before the boom gives the new holder the minimum fuse',
+    userConfig: { games: ALL_PARTY_ON },
+    random: [0],
+    test: async function () {
+      seedRound(this, potato(this, { holderId: bob(this).player.id, holderName: 'Bob', explodeAt: iso(3), hardEndAt: iso(3), fuseMinSec: 45 }));
+      actAs(this, bob(this));
+      await ok(this, this.runHook('onPlayerDisconnect', { eventType: 'player-disconnected', eventData: {} }));
+      expect(round(this).explodeAt).to.equal(iso(45));
+    },
+  }),
+
+  createModuleTest({
+    ...BASE,
+    name: 'admin fire and cron fire at the same moment start only one round',
+    userConfig: { games: { trivia: false, scramble: false, mathrace: false, reactionrace: false, counting: true } },
+    test: async function () {
+      const results = await Promise.all([
+        cmd(this, ann(this), 'minigamesfirenow', { game: 'counting' }),
+        this.runCronJob('fireLiveRound'),
+      ]);
+      void results;
+      expect(rows(this, ROUND_KEY)).to.have.length(1);
+      expect(broadcasts(this).filter((m) => m.startsWith('COUNTING!'))).to.have.length(1);
+    },
+  }),
 ];
 
 describe('mini-games party modes', () => {
