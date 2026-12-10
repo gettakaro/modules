@@ -1,8 +1,8 @@
 {
   "name": "achievements",
   "author": "Takaro",
-  "description": "Achievements: lifetime goals from real game events, each with a one-time reward. Stats: kills, PvP kills (games that report the attacker), deaths, playtime, days played, verified votes and currency earned. Every achievement has a threshold, points, a currency reward, optional items, an optional role and an optional title. Defaults: Bronze, Silver and Gold tiers for every stat. achievements shows your progress and next goals, achievements top the leaderboard by points. Rewards are paid exactly once, even when events race. Works on every game.",
-  "summary": "Lifetime achievements from real events (kills, PvP kills, deaths, playtime, days played, verified votes, currency earned). Each has a threshold, points, one-time currency/item/role reward and a text title. Bronze/Silver/Gold defaults. achievements = progress + next goals, achievements top = leaderboard, achievementsreset for staff. Exactly-once rewards. All games.",
+  "description": "Achievements: lifetime goals from real game events, each with a one-time reward. Stats: kills, PvP kills (games that report the attacker), deaths, playtime, days played, verified votes, plus currency earned as an opt-in stat (net currency gained: spending lowers it). Every achievement has a threshold, points, a currency reward, optional items, an optional role and an optional title. Defaults: Bronze, Silver and Gold tiers for every stat except currency earned. achievements shows your progress and next goals, achievements top the leaderboard by points. Rewards are paid exactly once, even when events race. Works on every game.",
+  "summary": "Lifetime achievements from real events (kills, PvP kills, deaths, playtime, days played, verified votes; opt-in net currency earned). Each has a threshold, points, one-time currency/item/role reward and a text title. Bronze/Silver/Gold defaults. achievements = progress + next goals, achievements top = leaderboard, achievementsreset for staff. Exactly-once rewards. All games.",
   "version": "1.0.0",
   "supportedGames": [
     "all"
@@ -14,7 +14,7 @@
       "achievements": {
         "type": "array",
         "title": "Achievements",
-        "description": "Lifetime goals. Each one unlocks once per player when its stat reaches the threshold, and its reward is paid exactly once. The id names the reward gate: never reuse an id for a different goal. Stats: kills (NPC/animal kills), pvpKills (other players, only on games that report the attacker), deaths (players can die on purpose: the defaults are badges with no reward or points), playtimeMinutes (counted in 5-minute steps for players online at each check), daysPlayed (UTC days seen online), votes (verified Takaro server-list votes), currencyEarned (net, see below).",
+        "description": "Lifetime goals. Each one unlocks once per player when its stat reaches the threshold, and its reward is paid exactly once. The id names the reward gate: never reuse an id for a different goal. Stats: kills (NPC/animal kills), pvpKills (other players, only on games that report the attacker), deaths (players can die on purpose: the defaults are badges with no reward or points), playtimeMinutes (counted in 5-minute steps for players online at each check), daysPlayed (UTC days seen online), votes (verified Takaro server-list votes), currencyEarned (opt-in, not in the defaults: net currency gained, spending in counted sources lowers it, see below).",
         "default": [
           {
             "id": "kills-bronze",
@@ -177,33 +177,6 @@
             "points": 50,
             "rewardCurrency": 2000,
             "title": "Champion"
-          },
-          {
-            "id": "earner-bronze",
-            "name": "Earner (Bronze)",
-            "stat": "currencyEarned",
-            "threshold": 1000,
-            "points": 10,
-            "rewardCurrency": 100,
-            "title": ""
-          },
-          {
-            "id": "earner-silver",
-            "name": "Earner (Silver)",
-            "stat": "currencyEarned",
-            "threshold": 10000,
-            "points": 25,
-            "rewardCurrency": 500,
-            "title": "Trader"
-          },
-          {
-            "id": "earner-gold",
-            "name": "Earner (Gold)",
-            "stat": "currencyEarned",
-            "threshold": 100000,
-            "points": 50,
-            "rewardCurrency": 2000,
-            "title": "Tycoon"
           }
         ],
         "items": {

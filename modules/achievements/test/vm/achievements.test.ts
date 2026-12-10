@@ -720,13 +720,14 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'default config is valid and has Bronze/Silver/Gold for every stat',
+    name: 'default config is valid and has Bronze/Silver/Gold for every stat but currency earned',
     module: MODULE,
     settings: ECONOMY_ON,
     test: async function () {
       ok(await this.runCommand('achievements', { view: 'all' }));
-      expect(this.pms()).to.have.length(22);
-      expect(this.pms()[0]).to.equal('All achievements (21):');
+      expect(this.pms()).to.have.length(19);
+      expect(this.pms()[0]).to.equal('All achievements (18):');
+      expect(this.pms().some((l) => l.includes('earned'))).to.be.false;
     },
   }),
 ];

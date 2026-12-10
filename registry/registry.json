@@ -5,7 +5,7 @@
   "modules": [
     {
       "name": "achievements",
-      "description": "Lifetime achievements from real events (kills, PvP kills, deaths, playtime, days played, verified votes, currency earned). Each has a threshold, points, one-time currency/item/role reward and a text title. Bronze/Silver/Gold defaults. achievements = progress + next goals, achievements top = leaderboard, achievementsreset for staff. Exactly-once rewards. All games.",
+      "description": "Lifetime achievements from real events (kills, PvP kills, deaths, playtime, days played, verified votes; opt-in net currency earned). Each has a threshold, points, one-time currency/item/role reward and a text title. Bronze/Silver/Gold defaults. achievements = progress + next goals, achievements top = leaderboard, achievementsreset for staff. Exactly-once rewards. All games.",
       "latestVersion": "1.0.0",
       "versions": [
         "1.0.0"
@@ -13,7 +13,7 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "24d2195f14fbbe132cdf55ca06be3f1f3645708a10bc44c7411596868cac513b",
+          "sha256": "edf948eb10dd3b5ee7b79ec484ecbbb18a66e5d33bde6eac1e878248696784de",
           "requiredCapabilities": [
             "chat.send",
             "items.give"
