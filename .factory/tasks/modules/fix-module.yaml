@@ -24,8 +24,9 @@ spec:
     ephemeral: [dist]
   project: .factory/project.yaml
   merge: manual  # a person reviews and merges; CI's check "Build, typecheck and test" decides if it is safe
-  # Settled by the check step below, which reports K1 when the whole check passed; without a settled
-  # claim the pull request would always be a draft.
+  # Settled by the check step below, which reports K1 when the whole check passed. The ticket's own
+  # acceptance claims (T1, T2, ...) are decided by the exercise step. Both must be confirmed for a ready
+  # pull request.
   claims:
     - id: K1
       text: the repository check passes (build, typecheck, tests, module tests, registry check)
@@ -69,10 +70,19 @@ spec:
           && printf '%s' '{"findings":[],"claims":[{"id":"K1","outcome":"confirmed"}]}' > "$FACTORY_FINDINGS_FILE"
       timeout_s: 1200
       retries: 1
+    # Decides each acceptance claim of the ticket on the `repo` surface: reads the module and its tests and
+    # runs the module VM tests (no Takaro domain, no game server), and saves nothing but its verdicts.
+    - id: exercise
+      kind: exercise
+      surfaces: [repo]
+      harness: claude
+      model: sonnet
+      limits: {timeout_s: 1200, max_turns: 60, max_budget_usd: 3}
+      inputs: [implement, check]
     - id: adjudicate
       kind: check
       builtin: adjudicate
-      inputs: [check]
+      inputs: [check, exercise]
     - id: describe
       kind: agent
       harness: claude
@@ -82,7 +92,7 @@ spec:
       tool_policy: read_only
       limits: {timeout_s: 300, max_turns: 10, max_budget_usd: 0.5}
       result: schemas/pull-request.json
-      inputs: [implement, adjudicate]
+      inputs: [implement, exercise, adjudicate]
     # The coordinator commits the workspace on the run's base commit, pushes the run's own branch and
     # opens the pull request. The agent has no GitHub access.
     - id: pr
