@@ -72,6 +72,11 @@ spec:
       retries: 1
     # Decides each acceptance claim of the ticket on the `repo` surface: reads the module and its tests and
     # runs the module VM tests (no Takaro domain, no game server), and saves nothing but its verdicts.
+    # Read-only by construction (docs/CONTRACTS.md section 24, The exercise macro): "It expands into one
+    # ordinary agent step: `tool_policy: read_only`, tools `Read, Grep, Glob` plus each surface's tools".
+    # A read-only step's workspace changes are not kept; a new path its test run writes that .gitignore does
+    # not ignore fails the step as `workspace_tamper` (section 4), and what the pr step pushes is the final
+    # workspace of the writing step (implement), never this one.
     - id: exercise
       kind: exercise
       surfaces: [repo]

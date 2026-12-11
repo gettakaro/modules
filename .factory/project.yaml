@@ -29,14 +29,11 @@ surfaces:
       Claims about a module's code, its module.json (version bump), its tests and the generated registry/.
       Decide them by reading the files in the checkout (the checkout has no git history; the diff in your
       prompt shows what changed) and, for a behaviour a module test covers, by finding that test, reading
-      it and running it. Dependencies are installed. Run one module's tests with exactly
-      `node --experimental-vm-modules --test modules/<name>/test/vm/*.test.ts` (one plain command per Bash
-      call, no cd, pipes, redirects or `&&`), all module tests with `npm run test:modules`, and the offline
-      suite with `npm test`. check-check.log in the evidence directory is the result of the repository
+      it and running it. Dependencies are installed. Run all module tests with exactly `npm run test:modules`
+      (about 40 s) and the offline suite with exactly `npm test`, one plain command per Bash call. check-check.log in the evidence directory is the result of the repository
       check (build, typecheck, tests, module tests, registry check); cite it rather than recreating it.
       You cannot reach a Takaro domain or a game server: a claim about in-game behaviour is decided only
       by what the module VM tests show, and is otherwise inconclusive. Never write or change a file.
     tools:
       - "Bash(npm run test:modules)"
       - "Bash(npm test)"
-      - "Bash(node --experimental-vm-modules --test modules/*/test/vm/*.test.ts)"
