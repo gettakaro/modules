@@ -1,0 +1,44 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["findings"],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "origin", "claim", "location", "severity", "confidence"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^R[0-9]+$"},
+          "ref": {"description": "The sent-back reference (SB<n>) this finding raises again.", "type": "string", "pattern": "^SB[0-9]+$"},
+          "origin": {"enum": ["introduced", "pre_existing"]},
+          "claim": {"type": "string", "minLength": 1},
+          "location": {"type": "string", "minLength": 1},
+          "severity": {"enum": ["low", "medium", "high"]},
+          "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+        }
+      }
+    },
+    "sent_back": {
+      "description": "One answer per sent-back reference: settled with a reason and the path:line that settles it, or still_open with a finding citing the ref.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref", "answer"],
+        "properties": {
+          "ref": {"type": "string", "pattern": "^SB[0-9]+$"},
+          "answer": {"enum": ["settled", "still_open"]},
+          "reason": {"type": "string", "minLength": 1},
+          "location": {"type": "string", "pattern": "^[^\\s:]+:[1-9][0-9]*(-[1-9][0-9]*)?$"}
+        }
+      }
+    },
+    "notes": {
+      "description": "Low-confidence opinions and design remarks: read by people, never exercised or adjudicated.",
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    }
+  }
+}
