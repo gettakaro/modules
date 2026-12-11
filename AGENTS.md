@@ -21,6 +21,7 @@ npm run build       # compile src/ to dist/
 npm run typecheck
 npm test            # offline checks, what CI runs
 npm run test:modules   # module-VM tests in modules/*/test/vm (Node 24+), also in CI
+npm run test:modules:quiet   # the same, a dot per test, then only the failures
 npm run test:live   # live suite against a Takaro domain; dormant, see test/README.md
 npm run registry:build   # validate, then write new files below registry/
 npm run registry:check   # validate without writing; CI runs this

@@ -1,0 +1,146 @@
+# Make one focused change to one module of the registry (a bug fix, a feature or a new module): a person
+# approves the ticket, then up to three rounds of implement, the repository check, the fails-without-fix
+# check, an independent review, an exercise of the ticket's claims and the review's findings, and
+# adjudicate. Rounds 2 and 3 start by fixing (or rebutting) what the round before found. Then Factory
+# opens a pull request against main for a human to review and merge. Nothing merges by itself.
+#
+# Started by its queue, triggers/change-module.yaml, for the next ready ticket, or by hand:
+# factory run start modules.change-module --ticket <id>. The ticket is written in Factory; GitHub issues
+# are not imported. The ticket's kind (bug, feature, module) steers the implement prompt and the
+# fails-without-fix check.
+api_version: factory/v1alpha1
+kind: Task
+metadata:
+  name: change-module
+  display:
+    description: >-
+      Change one Takaro module from a ticket in up to three rounds of implement, check, review and exercise,
+      then open a pull request
+spec:
+  workspace:
+    repo: git@github.com:gettakaro/modules.git
+    ref: main  # every run starts from the fetched tip of main
+    # Installed again in every workspace the runner materialises, so the agent can run the build and
+    # registry commands. node_modules is left out of the snapshots by the default ephemeral globs.
+    prepare:
+      run: [npm, ci, --ignore-scripts]
+      timeout: 300s
+      cache: {npm_config_cache: npm}
+    ephemeral: [dist]
+  project: .factory/project.yaml
+  merge: manual  # a person reviews and merges; CI's check "Build, typecheck and test" decides if it is safe
+  # Settled by the check step below, which reports K1 when the whole check passed. The ticket's own
+  # acceptance claims (T1, T2, ...) and the review's findings (R1, R2, ...) are decided by the exercise step.
+  claims:
+    - id: K1
+      text: the repository check passes (build, typecheck, tests, module tests, registry check)
+      by: [check]
+  steps:
+    # A person approves the ticket before any agent runs.
+    - id: approve-ticket
+      kind: gate
+      gate: approve
+      title: Approve this ticket for an agent to change the module it names
+    # Round 1 implements the ticket; rounds 2 and 3 fix what the round before found (the prompt reads
+    # .Previous). pass or needs_human ends the loop, except a fixable needs_human (with unsettled:
+    # send_back, every review finding the exercise could not settle), which goes another round while rounds
+    # remain. After round 3 a person decides (on_exhausted: human).
+    - id: rounds
+      kind: loop
+      max_rounds: 3
+      on_exhausted: human
+      until: {step: adjudicate, field: outcome, in: [pass, needs_human], unless: fixable}
+      steps:
+        - id: implement
+          kind: agent
+          harness: claude
+          model: opus
+          prompt: prompts/implement.md
+          # Exactly these commands, no arguments beyond them (the grant is matched as written).
+          tools:
+            - Read
+            - Grep
+            - Glob
+            - Edit
+            - Write
+            - "Bash(npm run build)"
+            - "Bash(npm run typecheck)"
+            - "Bash(npm test)"
+            - "Bash(npm run test:modules:quiet)"
+            - "Bash(npm run registry:build)"
+            - "Bash(npm run registry:check)"
+          tool_policy: workspace_write
+          limits: {timeout_s: 3600, max_turns: 150, max_budget_usd: 10}
+          result: schemas/implementation.json
+          previous: [adjudicate, check, regression]
+        # The repository's own check, as CI runs it, with the module tests in the quiet reporter so the
+        # last 64 KiB of the log (all a later step sees) holds every failure. It reports K1 only when every
+        # command passed. A failing check is a verdict for adjudicate, not the end of the run.
+        - id: check
+          kind: check
+          run:
+            - sh
+            - -c
+            - >-
+              npm ci && npm run build && npm run typecheck && npm test && npm run test:modules:quiet
+              && npm run registry:check
+              && printf '%s' '{"findings":[],"claims":[{"id":"K1","outcome":"confirmed"}]}' > "$FACTORY_FINDINGS_FILE"
+          timeout_s: 1200
+          retries: 1
+          on_fail: continue
+        # For a bug ticket: the module tests the change added or edited fail on the base and pass on the
+        # change. Taken from the base commit, so the change cannot weaken it. Other kinds pass with a note.
+        - id: regression
+          kind: check
+          script: .factory/checks/fails-without-fix.sh
+          timeout_s: 600
+          on_fail: continue
+        # An independent, sceptical read of the diff in a fresh context. Each finding becomes a claim the
+        # exercise must decide; a confirmed introduced finding fails the round.
+        - id: review
+          kind: agent
+          harness: claude
+          model: opus
+          prompt: prompts/review.md
+          tools: [Read, Grep, Glob]
+          tool_policy: read_only
+          limits: {timeout_s: 1200, max_turns: 60, max_budget_usd: 5}
+          result: schemas/findings.json
+          inputs: [implement, check]
+          previous: [adjudicate]
+        # Decides each acceptance claim of the ticket and each review finding on the `repo` surface: reads
+        # the module and its tests and runs the module VM tests (no Takaro domain, no game server).
+        # Read-only by construction (docs/CONTRACTS.md section 24, The exercise macro).
+        - id: exercise
+          kind: exercise
+          surfaces: [repo]
+          harness: claude
+          model: sonnet
+          limits: {timeout_s: 1200, max_turns: 60, max_budget_usd: 3}
+          inputs: [implement, check, regression, review]
+        - id: adjudicate
+          kind: check
+          builtin: adjudicate
+          inputs: [check, regression, review, exercise]
+          with: {unsettled: send_back}  # docs/CONTRACTS.md section 4a, Sent back
+    - id: describe
+      kind: agent
+      harness: claude
+      model: sonnet
+      prompt: prompts/describe.md
+      tools: [Read, Grep, Glob]
+      tool_policy: read_only
+      limits: {timeout_s: 300, max_turns: 10, max_budget_usd: 0.5}
+      result: schemas/pull-request.json
+      inputs: [implement, exercise, adjudicate]
+    # The coordinator commits the workspace on the run's base commit, pushes the run's own branch and
+    # opens the pull request. The agent has no GitHub access. Factory caps it at draft unless the last
+    # adjudication said pass.
+    - id: pr
+      kind: output
+      tier: write
+      pull_request:
+        from: describe
+        ready: true
+        base: main
+        branch: "factory/{{ .Ticket.ID }}-{{ .Run }}"
