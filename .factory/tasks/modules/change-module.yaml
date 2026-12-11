@@ -1,7 +1,8 @@
 # Make one focused change to one module of the registry (a bug fix, a feature or a new module): a person
 # approves the ticket, then up to three rounds of implement, the repository check, the fails-without-fix
-# check, an independent review, an exercise of the ticket's claims and the review's findings, and
-# adjudicate. Rounds 2 and 3 start by fixing (or rebutting) what the round before found. Then Factory
+# check, an independent review, an exercise of the ticket's claims and the review's findings (on the
+# checkout and on a real Takaro staging domain), and adjudicate. registry/ is generated once, after the
+# rounds: it is append-only, so generating it in a round would publish every round's version. Rounds 2 and 3 start by fixing (or rebutting) what the round before found. Then Factory
 # opens a pull request against main for a human to review and merge. Nothing merges by itself.
 #
 # Started by its queue, triggers/change-module.yaml, for the next ready ticket, or by hand:
@@ -67,14 +68,15 @@ spec:
             - "Bash(npm run typecheck)"
             - "Bash(npm test)"
             - "Bash(npm run test:modules:quiet)"
-            - "Bash(npm run registry:build)"
-            - "Bash(npm run registry:check)"
+            - "Bash(npm run registry:check)"  # validates the modules; out of date until the registry step
           tool_policy: workspace_write
           limits: {timeout_s: 3600, max_turns: 150, max_budget_usd: 10}
           result: schemas/implementation.json
           previous: [adjudicate, check, regression]
         # The repository's own check, as CI runs it, with the module tests in the quiet reporter so the
-        # last 64 KiB of the log (all a later step sees) holds every failure. It reports K1 only when every
+        # last 64 KiB of the log (all a later step sees) holds every failure. registry:build validates the
+        # modules and brings registry/ up to date for npm test and registry:check; a check's workspace
+        # changes are discarded, so nothing of it reaches the change. It reports K1 only when every
         # command passed. A failing check is a verdict for adjudicate, not the end of the run.
         - id: check
           kind: check
@@ -82,8 +84,8 @@ spec:
             - sh
             - -c
             - >-
-              npm ci && npm run build && npm run typecheck && npm test && npm run test:modules:quiet
-              && npm run registry:check
+              npm ci && npm run build && npm run typecheck && npm run registry:build && npm test
+              && npm run test:modules:quiet && npm run registry:check
               && printf '%s' '{"findings":[],"claims":[{"id":"K1","outcome":"confirmed"}]}' > "$FACTORY_FINDINGS_FILE"
           timeout_s: 1200
           retries: 1
@@ -108,21 +110,38 @@ spec:
           result: schemas/findings.json
           inputs: [implement, check]
           previous: [adjudicate]
-        # Decides each acceptance claim of the ticket and each review finding on the `repo` surface: reads
-        # the module and its tests and runs the module VM tests (no Takaro domain, no game server).
-        # Read-only by construction (docs/CONTRACTS.md section 24, The exercise macro).
+        # Decides each acceptance claim of the ticket and each review finding: `[surface: repo]` ones by
+        # reading the checkout and running the module VM tests, `[surface: takaro]` ones by driving the
+        # changed module on a real Takaro (the `takaro` environment of .factory/project.yaml: a simulated
+        # game server with one simulated player, reached only through its `tk` wrapper). Read-only by
+        # construction (docs/CONTRACTS.md section 24, The exercise macro). A game scenario takes 10 to 20
+        # tk calls of a few seconds each, hence the higher limits.
         - id: exercise
           kind: exercise
-          surfaces: [repo]
+          surfaces: [repo, takaro]
           harness: claude
           model: sonnet
-          limits: {timeout_s: 1200, max_turns: 60, max_budget_usd: 3}
+          limits: {timeout_s: 2400, max_turns: 120, max_budget_usd: 6}
           inputs: [implement, check, regression, review]
+        # unsettled: send_back gives findings and blocked claims the exercise could not settle back to the
+        # next round (docs/CONTRACTS.md section 4a, Sent back). follow_up_below: a confirmed low finding
+        # does not fail the round; it is listed in the pull request as a follow-up (section 4a, Follow-ups). require_driven: a bug, feature or module
+        # ticket passes only when at least one of its claims was confirmed on the takaro surface with
+        # evidence the exercise saved through tk in a call that succeeded (section 4a, Driven and
+        # Provenance); a ticket confirmed only by reading code needs a human.
         - id: adjudicate
           kind: check
           builtin: adjudicate
           inputs: [check, regression, review, exercise]
-          with: {unsettled: send_back}  # docs/CONTRACTS.md section 4a, Sent back
+          with: {unsettled: send_back, follow_up_below: medium, require_driven: {kinds: [bug, feature, module]}}
+    # Generates registry/ for the module's new version, once, on the last round's workspace, and checks
+    # it. keep_workspace makes the files it writes part of the change (docs/CONTRACTS.md section 3); no
+    # agent is needed for one command. A failure stops the run.
+    - id: registry
+      kind: check
+      run: [sh, -c, "npm ci && npm run registry:build && npm run registry:check"]
+      timeout_s: 600
+      keep_workspace: true
     - id: describe
       kind: agent
       harness: claude
