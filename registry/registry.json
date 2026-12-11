@@ -292,14 +292,22 @@
     {
       "name": "economyUtils",
       "description": "A set of commands to allow players to manage their currency.",
-      "latestVersion": "1.0.0",
+      "latestVersion": "1.0.1",
       "versions": [
-        "1.0.0"
+        "1.0.0",
+        "1.0.1"
       ],
       "versionDetails": [
         {
           "version": "1.0.0",
           "sha256": "7519e6c3499644e41a820c4cf63554101d5be3b777995bb60f46934ece49cc78",
+          "requiredCapabilities": [
+            "chat.send"
+          ]
+        },
+        {
+          "version": "1.0.1",
+          "sha256": "018338553784564c0747d5f55bd339e4b86671ddaa4b16ddfba5738187775314",
           "requiredCapabilities": [
             "chat.send"
           ]

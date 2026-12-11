@@ -12,9 +12,65 @@ const REQUIREMENT_PHRASES = {
   ne: 'not',
 };
 
+// The unit price this player was last shown per listing, so a buy can send it as
+// `expectedUnitPrice`: when an admin changed the price after the player saw it, the server refuses
+// the order with 409 and charges nothing, instead of silently charging the new price.
+const SEEN_PRICES_KEY = 'shopSeenPrices';
+// Bound the stored map: only the most recently shown listings are kept.
+const SEEN_PRICES_MAX = 50;
+
+async function findSeenPricesRow(gameServerId, playerId, moduleId) {
+  const res = await takaro.variable.variableControllerSearch({
+    filters: {
+      key: [SEEN_PRICES_KEY],
+      gameServerId: [gameServerId],
+      playerId: [playerId],
+      moduleId: [moduleId],
+    },
+  });
+  return res.data.data[0];
+}
+
+function parseSeenPrices(row) {
+  if (!row) return {};
+  try {
+    const parsed = JSON.parse(row.value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+async function getSeenPrices(gameServerId, playerId, moduleId) {
+  return parseSeenPrices(await findSeenPricesRow(gameServerId, playerId, moduleId));
+}
+
+// Best effort: failing to remember a price must never break browsing the shop. A buy without a
+// remembered price falls back to the price it fetches itself.
+async function rememberSeenPrices(gameServerId, playerId, moduleId, listings) {
+  try {
+    const row = await findSeenPricesRow(gameServerId, playerId, moduleId);
+    const seen = parseSeenPrices(row);
+    for (const listing of listings) {
+      // Re-inserting moves the listing to the end, so the oldest entries are the ones dropped.
+      delete seen[listing.id];
+      seen[listing.id] = listing.price;
+    }
+    const kept = Object.fromEntries(Object.entries(seen).slice(-SEEN_PRICES_MAX));
+    const value = JSON.stringify(kept);
+    if (row) {
+      await takaro.variable.variableControllerUpdate(row.id, { value, version: row.version });
+    } else {
+      await takaro.variable.variableControllerCreate({ key: SEEN_PRICES_KEY, value, gameServerId, playerId, moduleId });
+    }
+  } catch (error) {
+    console.error(`shop: could not remember the shown prices: ${error}`);
+  }
+}
+
 // oxlint-disable-next-line sonarjs/cognitive-complexity -- GH #4103
 async function main() {
-  const { arguments: args, player, gameServerId } = data;
+  const { arguments: args, player, gameServerId, module: mod } = data;
   const { page, item, action } = args;
   const prefix = (await takaro.settings.settingsControllerGetOne('commandPrefix', gameServerId)).data.data.value;
 
@@ -29,16 +85,18 @@ async function main() {
     return;
   }
 
-  const shopItems = await takaro.shopListing.shopListingControllerSearch({
-    limit: 5,
-    page: page - 1,
-    sortBy: 'name',
-    sortDirection: 'asc',
-    filters: {
-      gameServerId: [gameServerId],
-      draft: false,
-    },
-  });
+  const searchListings = () =>
+    takaro.shopListing.shopListingControllerSearch({
+      limit: 5,
+      page: page - 1,
+      sortBy: 'name',
+      sortDirection: 'asc',
+      filters: {
+        gameServerId: [gameServerId],
+        draft: false,
+      },
+    });
+  const shopItems = await searchListings();
 
   if (shopItems.data.data.length === 0) {
     await player.pm('No items found.');
@@ -61,6 +119,7 @@ async function main() {
       );
       index++;
     }
+    await rememberSeenPrices(gameServerId, player.id, mod.moduleId, shopItems.data.data);
     return;
   }
 
@@ -91,6 +150,7 @@ async function main() {
         return player.pm(`- ${item.amount}x ${item.item.name}. ${quality} ${description}`);
       }),
     );
+    await rememberSeenPrices(gameServerId, player.id, mod.moduleId, [selectedItem]);
     return;
   }
 
@@ -99,15 +159,44 @@ async function main() {
     // "Oops, something went wrong". A refusal (GH #2520, GH #2522) is always a 400 carrying the
     // reason, so translate that one status and let everything else rethrow: a 500's internals are
     // not game chat, and a bug should look like a bug.
+    //
+    // The order carries the unit price the player was shown (by `/shop <page>` or
+    // `/shop <page> <item>`), falling back to the price fetched just now when none was remembered.
+    // A listing whose price changed since is refused with 409 and nothing is charged.
+    let expectedUnitPrice = selectedItem.price;
+    try {
+      const seenPrice = (await getSeenPrices(gameServerId, player.id, mod.moduleId))[selectedItem.id];
+      if (typeof seenPrice === 'number') {
+        expectedUnitPrice = seenPrice;
+      }
+    } catch (error) {
+      console.error(`shop: could not read the shown price, using the current one: ${error}`);
+    }
+
     let orderRes;
     try {
       orderRes = await takaro.shopOrder.shopOrderControllerCreate({
         amount: 1,
         listingId: selectedItem.id,
         playerId: player.id,
+        expectedUnitPrice,
       });
     } catch (error) {
-      const apiMessage = error.response?.status === 400 ? error.response?.data?.meta?.error?.message : null;
+      if (error.response?.status === 409) {
+        // Price changed: look the listing up again so the player sees the price they would pay now.
+        const current = (await searchListings()).data.data.find((listing) => listing.id === selectedItem.id);
+        if (current && current.price !== expectedUnitPrice) {
+          // The player has now been shown the new price, so buying again confirms that one.
+          await rememberSeenPrices(gameServerId, player.id, mod.moduleId, [current]);
+          throw new TakaroUserError(
+            `The price of ${current.name} changed from ${expectedUnitPrice} to ${current.price} ${currencyName.value}. Nothing was charged. Use ${prefix}shop ${page} ${item} buy again to buy it for ${current.price} ${currencyName.value}.`,
+          );
+        }
+      }
+      const apiMessage =
+        error.response?.status === 400 || error.response?.status === 409
+          ? error.response?.data?.meta?.error?.message
+          : null;
       if (!apiMessage) {
         throw error;
       }
@@ -142,7 +231,7 @@ async function main() {
       return;
     }
 
-    await player.pm(`You have purchased ${selectedItem.name} for ${selectedItem.price} ${currencyName.value}.`);
+    await player.pm(`You have purchased ${selectedItem.name} for ${expectedUnitPrice} ${currencyName.value}.`);
     return;
   }
 

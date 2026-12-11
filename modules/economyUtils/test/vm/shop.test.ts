@@ -1,6 +1,6 @@
 import { expect } from '../../../../test/support/expect.ts';
 import { describe } from 'node:test';
-import { createModuleTest, paginated, single } from '@takaro/module-test';
+import { createModuleTest, paginated, single, type ModuleTest } from '@takaro/module-test';
 
 const MODULE = new URL('../../', import.meta.url);
 
@@ -31,7 +31,99 @@ const woodListing = {
   items: [{ amount: 1, item: { name: 'Wood', description: 'Wood is good' } }],
 };
 
+/**
+ * Models `POST /shop/order` for an instant listing whose price an admin can change: it refuses an
+ * `expectedUnitPrice` that is not the current price with 409 and charges nothing, else charges it.
+ */
+function priceCheckingShop(test: ModuleTest, startPrice: number) {
+  const listing = { ...stoneListing, price: startPrice };
+  test.client.stubs.shopListing.shopListingControllerSearch?.callsFake(async () => paginated([{ ...listing }]));
+  test.client.stubs.shopOrder.shopOrderControllerCreate?.callsFake(async (input) => {
+    if (input?.expectedUnitPrice !== undefined && input.expectedUnitPrice !== listing.price) {
+      const error: Error & { response?: unknown } = new Error('Request failed with status code 409');
+      error.response = {
+        status: 409,
+        data: { meta: { error: { code: 'ConflictError', message: 'The price of this listing has changed' } } },
+      };
+      throw error;
+    }
+    test.currency.deduct(test.player.id, listing.price);
+    return single({ id: 'e7f8a9b0-1c2d-4e3f-8a4b-5c6d7e8f9a0b', status: 'COMPLETED', deliveryStatus: 'DELIVERED' });
+  });
+  return {
+    setPrice(price: number) {
+      listing.price = price;
+    },
+  };
+}
+
 const tests = [
+  createModuleTest({
+    name: 'A buy after the price changed since the player saw it charges nothing and shows the new price',
+    module: MODULE,
+    permissions: 'ROOT',
+    currency: 1000,
+    test: async function () {
+      const shop = priceCheckingShop(this, 100);
+
+      const view = await this.runCommand('shop', { page: 1, item: 0, action: 'none' }, { chatMessage: '/shop 1' });
+      expect(view.success, JSON.stringify(view.logs)).to.be.true;
+      expect(this.pms()).to.deep.equal(['1 - Test item - 100 test coin. 1x Stone']);
+
+      // An admin raises the price after the player read it in chat.
+      shop.setPrice(150);
+
+      const buy = await this.runCommand('shop', { page: 1, item: 1, action: 'buy' }, { chatMessage: '/shop 1 1 buy' });
+
+      expect(buy.success).to.be.false;
+      expect(this.userError(buy)).to.equal(
+        'The price of Test item changed from 100 to 150 test coin. Nothing was charged. Use /shop 1 1 buy again to buy it for 150 test coin.',
+      );
+      const create = this.client.stubs.shopOrder.shopOrderControllerCreate;
+      expect(create).to.have.been.calledOnce;
+      expect(create?.firstCall.args[0]).to.deep.equal({
+        amount: 1,
+        listingId: stoneListing.id,
+        playerId: this.player.id,
+        expectedUnitPrice: 100,
+      });
+      expect(this.currency.balanceOf(this.player.id)).to.equal(1000);
+      expect(this.client.stubs.shopOrder.shopOrderControllerClaim).to.not.have.been.called;
+
+      // Buying again confirms the new price the player was just told.
+      const again = await this.runCommand('shop', { page: 1, item: 1, action: 'buy' }, { chatMessage: '/shop 1 1 buy' });
+      expect(again.success, JSON.stringify(again.logs)).to.be.true;
+      expect(create?.secondCall.args[0]).to.include({ expectedUnitPrice: 150 });
+      expect(this.pms()).to.include('You have purchased Test item for 150 test coin.');
+      expect(this.currency.balanceOf(this.player.id)).to.equal(850);
+    },
+  }),
+
+  createModuleTest({
+    name: 'A buy at the price the player saw goes through as before',
+    module: MODULE,
+    permissions: 'ROOT',
+    currency: 1000,
+    test: async function () {
+      priceCheckingShop(this, 100);
+
+      const view = await this.runCommand('shop', { page: 1, item: 1, action: 'none' }, { chatMessage: '/shop 1 1' });
+      expect(view.success, JSON.stringify(view.logs)).to.be.true;
+
+      const buy = await this.runCommand('shop', { page: 1, item: 1, action: 'buy' }, { chatMessage: '/shop 1 1 buy' });
+
+      expect(buy.success, JSON.stringify(buy.logs)).to.be.true;
+      expect(this.client.stubs.shopOrder.shopOrderControllerCreate?.firstCall.args[0]).to.deep.equal({
+        amount: 1,
+        listingId: stoneListing.id,
+        playerId: this.player.id,
+        expectedUnitPrice: 100,
+      });
+      expect(this.pms()).to.include('You have purchased Test item for 100 test coin.');
+      expect(this.currency.balanceOf(this.player.id)).to.equal(900);
+    },
+  }),
+
   createModuleTest({
     name: 'Calling /shop without arguments displays help information',
     module: MODULE,
