@@ -31,7 +31,7 @@ environments:
     run: [.factory/env.sh]
     secrets: [TAKARO_DOMAIN_KEY]
     docker: none
-    # up and reset take 10 to 20 s (domain setup, `npm run build`, import, install).
+    # up and reset take 10 to 20 s (domain setup, module conversion, import, install).
     timeouts: {up: 300s, health: 15s, health_wait: 60s, reset: 300s, down: 120s}
     ttl: 1h
 
@@ -85,7 +85,8 @@ surfaces:
       waits until the commands and hooks it starts have finished (3 to 10 s) and prints each execution
       (result, reason, logs), the messages the player got meanwhile and the player's balance before and
       after. `tk api <METHOD> <path> ['<json>']` makes one Takaro API request (the host is fixed; the path
-      starts with /) and prints the HTTP status and the answer; it exits 1 for a status of 400 or above.
+      starts with /) and prints the HTTP status on its first line, then the answer; it exits 0 for any
+      answer, an error status too (so a refusal can be saved as evidence): read the status.
       `tk balance` prints the player's currency, `tk messages` every message the player got since the
       environment came up.
       Arrange the situation a claim needs through `tk api` (placeholders from `tk facts`): set the
@@ -113,6 +114,9 @@ surfaces:
       output and exit code to <name>, a new bare file name of A-Z a-z 0-9 . _ - in the evidence directory,
       which you then cite. Save the state before, the action and the state after (a balance, a variable, a
       listing read back). The API allows about 5 requests a second and tk paces itself; do not poll in a
-      loop. Leave the simulated server and the persona alone: tk refuses to delete them.
+      loop. Game server settings and the player's roles you change outlive this run: set them back
+      before you finish. tk refuses what would break the environment (deleting a game server or a simulator object,
+      creating another simulated server), API key management and feature flag writes, and paths with
+      `.`, `..`, `//`, `%`, `\`, `#` or white space.
     tools:
       - "Bash({{ .ToolsDir }}/tk *)"

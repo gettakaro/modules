@@ -20,8 +20,8 @@ tk chat <message>                 send <message> as the simulated player (a comm
                                   them (result, reason, logs), the messages the player got meanwhile and
                                   the player's balance before and after
 tk api <METHOD> <path> [<json>]   one Takaro API request (GET POST PUT PATCH DELETE; <path> starts with
-                                  /, the host is fixed); prints the HTTP status and the answer; exit 1
-                                  when the status is 400 or above
+                                  /, the host is fixed); prints the HTTP status first, then the answer;
+                                  exit 0 for any answer, 4xx and 5xx too (read the status)
 tk balance                        the player's currency on the simulated server
 tk messages                       every message the player got since the environment came up
 tk facts                          the ids of this environment (server, persona, player, module)
@@ -45,7 +45,7 @@ load_key() {
 status='' body=''
 req() {
   local out
-  local args=(-sS -g --max-time 60 -X "$1" "$API$2" -H 'Content-Type: application/json' -w '\n%{http_code}')
+  local args=(-sS -g --path-as-is --max-time 60 -X "$1" "$API$2" -H 'Content-Type: application/json' -w '\n%{http_code}')
   if [[ $# -ge 3 ]]; then
     out=$(printf '%s' "$3" | curl -K <(printf 'header = "Authorization: Bearer %s"\n' "$key") "${args[@]}" --data-binary @-) ||
       fail "$1 $2: no answer from $API"
@@ -96,7 +96,7 @@ chat() {
   local seq since before new sig last='' n started note='' bal0 bal1
   call GET "/simulator/events/cursor?gameServerId=$GS"
   seq=$(jq -r '.data.seq' <<<"$body")
-  since=$(date -u -d '-120 seconds' +%Y-%m-%dT%H:%M:%S.000Z)
+  since=$(date -u -d '-30 seconds' +%Y-%m-%dT%H:%M:%S.000Z)
   before=$(executions_since "$since" | jq -c '[.[].id]') || exit 2
   bal0=$(balance) || exit 2
   call POST /simulator/players/chat "$(jq -nc --arg gs "$GS" --arg p "$PERSONA" --arg m "$1" '{gameServerId: $gs, personaId: $p, message: $m}')"
@@ -129,11 +129,23 @@ api() {
   [[ $# -eq 2 || $# -eq 3 ]] || usage
   local method=${1^^} path=$2
   case $method in GET | POST | PUT | PATCH | DELETE) ;; *) fail "method $1 is refused: GET, POST, PUT, PATCH or DELETE" ;; esac
-  [[ $path == /* && $path != //* ]] || fail "path $path is refused: it starts with one / (the host is fixed to $API)"
-  case "$method $path" in
-    "DELETE /gameserver/$GS" | "DELETE /gameserver/$GS?"* | "DELETE /simulator/"* | "POST /simulator/gameserver"*)
-      fail "$method $path is refused: it would break the environment (the simulated server and its player)" ;;
-  esac
+  local route=${path%%\?*} rule
+  # The path is sent as written (curl --path-as-is), so what is checked here is what Takaro routes.
+  [[ $route =~ ^/[A-Za-z0-9_-] && $route != *//* && $route != *%* && $path != *[[:space:]\\#]* ]] ||
+    fail "path $path is refused: one leading /, then names of letters, digits, _ and -; no //, %, \\, # or white space"
+  [[ /$route/ != */./* && /$route/ != */../* ]] || fail "path $path is refused: no . or .. segments"
+  route=${route,,}
+  route=${route%/}
+  rule=
+  if [[ $method == DELETE && ($route =~ ^/gameserver/[^/]+$ || $route == /simulator/*) ]] ||
+    [[ $method != GET && $route == /simulator/gameserver* ]]; then
+    rule="it would break the simulated server or its player"
+  elif [[ $route == /apikey* ]]; then
+    rule="API keys are not the exercise's to manage"
+  elif [[ $method != GET && $route == /feature-flags* ]]; then
+    rule="feature flags are the environment's"
+  fi
+  [[ -z $rule ]] || fail "$method $path is refused: $rule"
   [[ $# -eq 2 ]] || jq -e . >/dev/null 2>&1 <<<"$3" || fail "the body is not JSON: $3"
   load_key
   if [[ $# -eq 3 ]]; then
@@ -143,7 +155,6 @@ api() {
   fi
   echo "HTTP $status"
   jq . 2>/dev/null <<<"$body" || printf '%s\n' "$body"
-  [[ $status -lt 400 ]]
 }
 
 main() {

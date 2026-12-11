@@ -6,7 +6,8 @@
 #   env.sh up <app-dir> <state-dir>   make sure the domain has the simulator flag, economy on, the
 #                                     simulated server $SERVER_NAME (identified) and the persona
 #                                     $PERSONA_NAME (connected); uninstall every module installation on
-#                                     that server, delete its shop listings, set the player's currency
+#                                     that server, delete every factory-* module of the domain and the
+#                                     server's shop listings, set the player's currency
 #                                     to 0 and empty its inventory; push every changed module (below)
 #                                     and install it on the server; write bin/tk; print
 #                                     {"urls":{"api":...},"facts":{...},"bins":{"tk":"bin/tk"},"timings":{...}}
@@ -14,8 +15,9 @@
 #   env.sh reset <state-dir>          the same as up, from the app dir up recorded (the runner has
 #                                     replaced its content with the next round's workspace), after
 #                                     removing the modules the round before pushed; prints the same JSON
-#   env.sh down <state-dir>           uninstall and delete the modules up or reset pushed and delete the
-#                                     server's shop listings; idempotent. Without the key (the reaper's
+#   env.sh down <state-dir>           delete the modules up or reset pushed, by id (a late down leaves a
+#                                     newer instance alone; the next up empties the server); idempotent.
+#                                     Without the key (the reaper's
 #                                     down gets no FACTORY_SECRET_ variable) it only cleans the state dir.
 #
 # The Domain Key comes only from the file named by $FACTORY_SECRET_TAKARO_DOMAIN_KEY_FILE (the
@@ -26,13 +28,16 @@
 # Changed modules: this script runs from the runner's copy of the run's base commit (<instance>/src),
 # so the base tree is the directory above .factory/. A module is changed when modules/<dir>/ of the
 # app dir is new or differs from the base's in any file. That holds for a bug fix, a feature and a
-# new module alike; the registry is not consulted, since the change regenerates it. Each is imported
+# new module alike; registry/ is not consulted (it is not part of a round's change). The import JSON
+# is made by the base commit's module-to-json (src/ transpiled with the app's typescript package)
+# before the key is read, in children without the secret's variable (convert_modules). Each is imported
 # as "factory-<name>" (Takaro's built-in modules own names like economyUtils, and the prefix marks
 # what this script may delete) and its module.json version is installed with config {}.
 #
 # The domain is a throwaway one reserved for Factory, and the trigger runs one run at a time: the
-# simulated server is this environment's alone, so up uninstalls everything on it and down and
-# reset delete every listing on it.
+# simulated server is this environment's alone, so up and reset uninstall everything on it and delete
+# every listing on it. Game server settings and the player's roles are not reset: the surface notes
+# ask the exercise to set back what it changes.
 set -euo pipefail
 
 API=https://api.k8s.takaro.dev
@@ -97,14 +102,14 @@ ensure_server() {
     gs=$(jq -r '.data.gameServer.id' <<<"$body")
     echo "env.sh: created simulated server $gs" >&2
   fi
-  local state
+  local observed
   for _ in $(seq 60); do
     call GET /simulator/gameserver
-    state=$(jq -r '.data.status.observedState // empty' <<<"$body")
-    [[ $state == identified ]] && return 0
+    observed=$(jq -r '.data.status.observedState // empty' <<<"$body")
+    [[ $observed == identified ]] && return 0
     sleep 2
   done
-  die "simulated server $gs is not identified after 2 minutes (state: ${state:-unknown})"
+  die "simulated server $gs is not identified after 2 minutes (state: ${observed:-unknown})"
 }
 
 # ensure_player sets $persona, $player and $player_game_id: the persona $PERSONA_NAME (created when
@@ -116,8 +121,8 @@ ensure_player() {
   if [[ -z $persona ]]; then
     call POST /simulator/personas "$(jq -nc --arg n "$PERSONA_NAME" '{name: $n}')"
     persona=$(jq -r '.data.id' <<<"$body")
+    call GET /simulator/personas
   fi
-  call GET /simulator/personas
   player_game_id=$(jq -r --arg id "$persona" '.data[] | select(.id == $id) | .gameId' <<<"$body")
   call POST /simulator/players/connect "$(jq -nc --arg gs "$gs" --arg p "$persona" '{gameServerId: $gs, personaIds: [$p]}')"
   for _ in $(seq 30); do
@@ -178,19 +183,51 @@ changed_modules() {
   done
 }
 
-# push_modules imports and installs every changed module and records each in $state/modules
+# Transpiles the base commit's src/ (TypeScript, types stripped) into a directory: the converter
+# comes from the base, never from the change. Arguments: the typescript package, src, out.
+TRANSPILE='
+const [tsDir, src, out] = process.argv.slice(1);
+const ts = require(tsDir), fs = require("fs"), path = require("path");
+for (const f of fs.readdirSync(src, { recursive: true })) {
+  if (!f.endsWith(".ts") || f.endsWith(".d.ts")) continue;
+  const js = ts.transpileModule(fs.readFileSync(path.join(src, f), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const o = path.join(out, f.replace(/\.ts$/, ".js"));
+  fs.mkdirSync(path.dirname(o), { recursive: true });
+  fs.writeFileSync(o, js);
+}
+fs.writeFileSync(path.join(out, "package.json"), "{\"type\":\"module\"}");
+'
+
+# convert_modules writes $state/exports/<dir>.json, the import JSON of every changed module, with the
+# base commit's module-to-json; the change's modules are only read as data. It runs before the key is
+# read, in children without the secret's variable. Not a sandbox: they run as the same OS user.
+convert_modules() {
+  local dir
+  rm -rf "$state/tooling" "$state/exports"
+  mkdir -p "$state/exports"
+  (cd "$state" && env -u FACTORY_SECRET_TAKARO_DOMAIN_KEY_FILE node -e "$TRANSPILE" \
+    "$app/node_modules/typescript" "$base/src" "$state/tooling")
+  for dir in $(changed_modules); do
+    (cd "$state" && env -u FACTORY_SECRET_TAKARO_DOMAIN_KEY_FILE node "$state/tooling/scripts/module-to-json.js" \
+      "$app/modules/$dir" "$state/exports/$dir.json") >&2
+  done
+}
+
+# push_modules imports and installs every converted module and records each in $state/modules
 # (dir, name, Takaro name, version, module id, version id, installation id; tab-separated).
 push_modules() {
-  local dir name tname version id version_id inst tmp
+  local f dir name tname version id version_id inst tmp
   : >"$state/modules"
-  [[ -f $app/dist/scripts/module-to-json.js ]] || (cd "$app" && npm run build >&2)
   tmp=$(mktemp -d)
-  for dir in $(changed_modules); do
+  for f in "$state"/exports/*.json; do
+    [[ -e $f ]] || continue
+    dir=$(basename "$f" .json)
     name=$(jq -r .name "$app/modules/$dir/module.json")
     version=$(jq -r .version "$app/modules/$dir/module.json")
     tname=$MODULE_PREFIX$name
-    node "$app/dist/scripts/module-to-json.js" "$app/modules/$dir" "$tmp/export.json" >&2
-    jq --arg n "$tname" '.name = $n' "$tmp/export.json" >"$tmp/import.json"
+    jq --arg n "$tname" '.name = $n' "$f" >"$tmp/import.json"
     delete_module "$tname"
     call POST /module/import "@$tmp/import.json"
     call POST /module/search "$(jq -nc --arg n "$tname" '{filters: {name: [$n]}}')"
@@ -205,13 +242,28 @@ push_modules() {
   rm -rf "$tmp"
 }
 
+# remove_pushed_modules deletes the modules this instance pushed, by id: a down that runs late (after
+# another instance's up) never touches the newer instance's module of the same name.
 remove_pushed_modules() {
-  local tname
+  local tname id
   [[ -f $state/modules ]] || return 0
-  while IFS=$'\t' read -r _ _ tname _; do
-    delete_module "$tname"
+  while IFS=$'\t' read -r _ _ tname _ id _; do
+    echo "env.sh: deleting module $tname ($id)" >&2
+    req DELETE "/module/$id"
+    [[ $status -lt 400 || $status -eq 404 ]] || die "DELETE /module/$id: HTTP $status: ${body:0:600}"
   done <"$state/modules"
   rm -f "$state/modules"
+}
+
+# delete_stale_modules deletes every factory-* module of the domain: what earlier instances pushed and
+# did not remove (a failed up, a down that never ran). up runs it before pushing.
+delete_stale_modules() {
+  local id
+  call POST /module/search "$(jq -nc --arg p "$MODULE_PREFIX" '{search: {name: [$p]}, limit: 100}')"
+  for id in $(jq -r --arg p "$MODULE_PREFIX" '.data[] | select(.name | startswith($p)) | .id' <<<"$body"); do
+    echo "env.sh: deleting stale module $id" >&2
+    call DELETE "/module/$id"
+  done
 }
 
 # write_tk writes bin/tk: the instance's values baked in, the wrapper itself from .factory/tk.sh.
@@ -237,6 +289,7 @@ bring_up() {
   ensure_server
   ensure_player
   uninstall_all
+  delete_stale_modules
   delete_listings
   reset_player
   t1=$(date +%s%3N)
@@ -264,6 +317,7 @@ case $verb in
     app=$(cd "$2" && pwd) state=$(cd "$3" && pwd)
     printf '%s\n' "$app" >"$state/app"
     exec 3>&1 1>&2
+    convert_modules
     load_key
     bring_up ;;
   reset)
@@ -271,6 +325,7 @@ case $verb in
     state=$(cd "$2" && pwd)
     app=$(<"$state/app")
     exec 3>&1 1>&2
+    convert_modules
     load_key
     remove_pushed_modules
     bring_up ;;
@@ -289,13 +344,8 @@ case $verb in
     else
       load_key
       remove_pushed_modules
-      req GET /simulator/gameserver
-      if [[ $status -lt 400 ]]; then
-        gs=$(jq -r '.data.gameServer.id // empty' <<<"$body")
-        [[ -z $gs ]] || delete_listings
-      fi
     fi
-    rm -rf "${state:?}/bin" "$state/modules" "$state/app" ;;
+    rm -rf "${state:?}/bin" "$state/modules" "$state/app" "$state/tooling" "$state/exports" ;;
   *)
     die "usage: env.sh up <app-dir> <state-dir> | health <state-dir> | reset <state-dir> | down <state-dir>" ;;
 esac
