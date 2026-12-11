@@ -12,6 +12,61 @@ const REQUIREMENT_PHRASES = {
   ne: 'not',
 };
 
+// The last unit price this command showed the player for each listing, as one JSON map
+// `{ [listingId]: price }` in a variable scoped to the player, game server and module. A buy confirms
+// THAT price as `expectedUnitPrice`, so an admin's price change between the player's view and the
+// buy is refused by Takaro (409 priceChanged) instead of being charged silently.
+const SHOWN_PRICES_KEY = 'shopShownPrices';
+
+function shownPricesScope() {
+  return { gameServerId: data.gameServerId, moduleId: data.module.moduleId, playerId: data.player.id };
+}
+
+async function readShownPrices() {
+  const scope = shownPricesScope();
+  const [row] = (
+    await takaro.variable.variableControllerSearch({
+      filters: {
+        key: [SHOWN_PRICES_KEY],
+        gameServerId: [scope.gameServerId],
+        moduleId: [scope.moduleId],
+        playerId: [scope.playerId],
+      },
+    })
+  ).data.data;
+  return { row, prices: row ? JSON.parse(row.value) : {} };
+}
+
+const REMEMBER_ATTEMPTS = 3;
+
+/** Records the prices about to be shown. Written BEFORE the chat line, so a price is never shown unrecorded. */
+async function rememberShownPrices(listings) {
+  for (let attempt = 1; ; attempt++) {
+    const { row, prices } = await readShownPrices();
+    for (const listing of listings) {
+      prices[listing.id] = listing.price;
+    }
+    const value = JSON.stringify(prices);
+    try {
+      if (row) {
+        // `version`: a concurrent write from another /shop of this player is refused (409) rather than lost.
+        await takaro.variable.variableControllerUpdate(row.id, { value, version: row.version });
+      } else {
+        await takaro.variable.variableControllerCreate({ key: SHOWN_PRICES_KEY, value, ...shownPricesScope() });
+      }
+      return;
+    } catch (error) {
+      // A 409 here means another /shop of this same player wrote the map first: a stale `version` on
+      // the update, or the row's unique key on a racing first create. Nothing was written, so re-read
+      // the map and merge into it again. Anything else, or a conflict that keeps recurring, is a failure.
+      const status = error.response?.status ?? error.status;
+      if (status !== 409 || attempt >= REMEMBER_ATTEMPTS) {
+        throw error;
+      }
+    }
+  }
+}
+
 // oxlint-disable-next-line sonarjs/cognitive-complexity -- GH #4103
 async function main() {
   const { arguments: args, player, gameServerId } = data;
@@ -49,6 +104,7 @@ async function main() {
 
   if (!item) {
     // List the shop items with index
+    await rememberShownPrices(shopItems.data.data);
     let index = 1;
     for (const listing of shopItems.data.data) {
       const items = listing.items.slice(0, 3).map((item) => {
@@ -73,6 +129,7 @@ async function main() {
 
   if (action === 'none') {
     // Display more info about the item
+    await rememberShownPrices([selectedItem]);
     await player.pm(`Listing ${selectedItem.name} - ${selectedItem.price} ${currencyName.value}`);
     if (selectedItem.requiredVariableKey) {
       const phrase = REQUIREMENT_PHRASES[selectedItem.requiredVariableOperator];
@@ -99,14 +156,36 @@ async function main() {
     // "Oops, something went wrong". A refusal (GH #2520, GH #2522) is always a 400 carrying the
     // reason, so translate that one status and let everything else rethrow: a 500's internals are
     // not game chat, and a bug should look like a bug.
+    // `expectedUnitPrice` is the price an earlier /shop showed the player (recorded above): Takaro
+    // charges exactly that, or refuses the order with 409 (priceChanged) and charges nothing when the
+    // listing price moved since. A player with no recorded price for this listing (never ran /shop
+    // since this version, or a new server) buys in one command as before: the price this command
+    // just fetched is confirmed, so the order still cannot be charged at a price set after that fetch.
+    const recordedPrice = (await readShownPrices()).prices[selectedItem.id];
+    const shownPrice = recordedPrice === undefined ? selectedItem.price : recordedPrice;
     let orderRes;
     try {
       orderRes = await takaro.shopOrder.shopOrderControllerCreate({
         amount: 1,
         listingId: selectedItem.id,
         playerId: player.id,
+        expectedUnitPrice: shownPrice,
       });
     } catch (error) {
+      // No idempotencyKey is sent, so the only 409 this call can answer is the price refusal.
+      // Nothing was charged; read the current price, record it as shown and tell the player.
+      if (error.response?.status === 409) {
+        const [listing] = (
+          await takaro.shopListing.shopListingControllerSearch({ filters: { id: [selectedItem.id] } })
+        ).data.data;
+        if (!listing) {
+          throw new TakaroUserError(`${selectedItem.name} is no longer available. Nothing was charged.`);
+        }
+        await rememberShownPrices([listing]);
+        throw new TakaroUserError(
+          `The price of ${selectedItem.name} changed from ${shownPrice} to ${listing.price} ${currencyName.value}. Nothing was charged. Use ${prefix}shop ${page} ${item} buy to buy it at the new price.`,
+        );
+      }
       const apiMessage = error.response?.status === 400 ? error.response?.data?.meta?.error?.message : null;
       if (!apiMessage) {
         throw error;
@@ -142,7 +221,7 @@ async function main() {
       return;
     }
 
-    await player.pm(`You have purchased ${selectedItem.name} for ${selectedItem.price} ${currencyName.value}.`);
+    await player.pm(`You have purchased ${selectedItem.name} for ${shownPrice} ${currencyName.value}.`);
     return;
   }
 

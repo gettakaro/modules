@@ -292,9 +292,10 @@
     {
       "name": "economyUtils",
       "description": "A set of commands to allow players to manage their currency.",
-      "latestVersion": "1.0.0",
+      "latestVersion": "1.0.1",
       "versions": [
-        "1.0.0"
+        "1.0.0",
+        "1.0.1"
       ],
       "versionDetails": [
         {
@@ -303,6 +304,14 @@
           "requiredCapabilities": [
             "chat.send"
           ]
+        },
+        {
+          "version": "1.0.1",
+          "sha256": "7a8ea834acef1a1359170cad21ea65edd5981e498d026fec9ed7a3d474f4a382",
+          "requiredCapabilities": [
+            "chat.send"
+          ],
+          "minTakaroVersion": "2.7.0"
         }
       ]
     },
