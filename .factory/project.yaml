@@ -1,0 +1,17 @@
+# Factory project file for gettakaro/modules (named by the task's `project:`). Read from the commit each
+# run checks out, so a change takes effect once it is merged to main.
+
+# A module fix touches modules/<name>/ and registry/ only. A diff touching anything below opens a draft
+# for a human instead of a ready pull request. Dependencies stay at the default: a change to package.json
+# or the lockfile is denied.
+policy:
+  changes:
+    - paths: [".github/**"]
+      decide: human
+      why: CI workflows decide which checks a merge waits for
+    - paths: [".factory/**", ".claude/**", "AGENTS.md", "CLAUDE.md"]
+      decide: human
+      why: Factory's own configuration and the files agents read as instructions
+    - paths: ["registry.config.json", "schema/**"]
+      decide: human
+      why: they decide what the registry publishes and how modules are validated
