@@ -20,15 +20,30 @@ policy:
       decide: human
       why: anything outside modules/ and registry/ (CI, build, tests, scripts, schemas, Factory config) is for a human
 
-# The surfaces a ticket's acceptance claims name (`[surface: repo]`). A static surface has no environment:
-# the exercise step reads the checkout the change was made in and runs the offline tests. It settles static
-# facts and what the module VM tests show; it cannot prove what a module does against a real Takaro.
+# The changed module on a real Takaro: a throwaway staging domain reserved for Factory, its simulated game
+# server and one simulated player. .factory/env.sh pushes and installs every module the change touches and
+# writes the `tk` wrapper (.factory/tk.sh), the exercise's only way in; nothing runs locally between calls.
+# The Domain Key is a runner-held secret: the runner config must allow it for this environment
+# (secrets: {TAKARO_DOMAIN_KEY: {file: <path>, environments: [takaro]}}). The trigger runs one run at a
+# time, and that matters: the domain has one simulated server, and up empties it.
+environments:
+  takaro:
+    run: [.factory/env.sh]
+    secrets: [TAKARO_DOMAIN_KEY]
+    docker: none
+    # up and reset take 10 to 20 s (domain setup, module conversion, import, install).
+    timeouts: {up: 300s, health: 15s, health_wait: 60s, reset: 300s, down: 120s}
+    ttl: 1h
+
+# The surfaces a ticket's acceptance claims name: `[surface: repo]` for static facts of the checkout,
+# `[surface: takaro]` for what the module does in a game. A static surface has no environment: the exercise
+# step reads the checkout and runs the offline tests. The takaro surface drives the installed module.
 surfaces:
   repo:
     kind: repo
     notes: >-
       What this surface can settle: static facts of the checkout (a module's module.json: version bump,
-      name, minTakaroVersion; the generated registry/; what the code and its tests say) and what the module
+      name, minTakaroVersion; what the code and its tests say) and what the module
       VM tests show. It cannot prove how a module behaves against a real Takaro: in the module VM
       (@takaro/module-test) every Takaro API call is a stub the test's author wrote. Decide claims by reading
       the files in the checkout (no git history; the diff in your prompt shows what changed) and, for a
@@ -36,14 +51,72 @@ surfaces:
       test as showing a behaviour, check that its stubs match the client's types
       (node_modules/@takaro/apiclient/dist/generated/api.d.ts: the method, its request fields, the response
       shape); a stub the client's types contradict shows nothing. A claim that rests on what the real API
-      does beyond its types (an error status it returns, a field it fills, timing) is inconclusive, and the
-      reason says it needs a real Takaro. Dependencies are installed. Run all module tests with exactly
+      does beyond its types (an error status it returns, a field it fills, timing) is inconclusive here, with the
+      reason that it needs a real Takaro: such a claim belongs on the takaro surface. Dependencies are installed. Run all module tests with exactly
       `npm run test:modules:quiet` (about 25 s; a dot per test, then each failing test with its error) and
-      the offline suite with exactly `npm test`, one plain command per Bash call. In the evidence directory,
-      check-check.log is the repository check (build, typecheck, tests, module tests, registry check) and
+      the offline suite with exactly `npm test`, one plain command per Bash call; in the checkout the
+      test `real repository > has a valid, up-to-date registry/` of `npm test` fails with `registry/ is
+      out of date` after a version bump, which is expected: registry/ is not part of a round's change, the
+      pipeline generates it once after the last round. In the evidence directory, check-check.log is the
+      repository check (build, typecheck, the registry generated in a throwaway copy, tests, module tests,
+      registry check) and
       check-regression.log the fails-without-fix check (for a bug ticket: the new or edited tests fail on
-      the base and pass on the change); cite them rather than recreating them. You cannot reach a Takaro
-      domain or a game server. Never write or change a file.
+      the base and pass on the change); cite them rather than recreating them. This surface reaches no
+      Takaro domain or game server: what the module does in a game is decided on the takaro surface. Never
+      write or change a file.
     tools:
       - "Bash(npm run test:modules:quiet)"
       - "Bash(npm test)"
+  takaro:
+    kind: takaro
+    environment: takaro
+    url: "{{ .URLs.api }}"
+    notes: >-
+      A real Takaro domain (the staging API at the surface URL), reserved for this run. Before your step the
+      environment imported every module the change touches as `factory-<name>` (the prefix keeps it apart from
+      Takaro's built-in modules) at the changed version and installed it with its default config on the
+      simulated game server `factory-sim`, where one simulated player (persona `factory-p1`) is online. The
+      economy is on; the player has 0 currency and an empty inventory; the server has no shop listings and
+      no other module installed. `{{ .ToolsDir }}/tk facts` prints the ids: gameServerId, playerId,
+      personaId, module, version, takaroModule.
+      Your only way in is `{{ .ToolsDir }}/tk`, one plain command per Bash call (no pipes, redirects, `;`,
+      `&&`, `$` or variables); quote a JSON body in single quotes.
+      `tk chat '/shop 1'` sends a chat message as the player (a command with the server's prefix `/`),
+      waits until the commands and hooks it starts have finished (3 to 10 s) and prints each execution
+      (result, reason, logs), the messages the player got meanwhile and the player's balance before and
+      after. `tk api <METHOD> <path> ['<json>']` makes one Takaro API request (the host is fixed; the path
+      starts with /) and prints the HTTP status on its first line, then the answer; it exits 0 for any
+      answer, an error status too (so a refusal can be saved as evidence): read the status.
+      `tk balance` prints the player's currency, `tk messages` every message the player got since the
+      environment came up.
+      Arrange the situation a claim needs through `tk api` (placeholders from `tk facts`): set the
+      player's currency with `tk api POST /gameserver/<gameServerId>/player/<playerId>/currency
+      '{"currency":1000}'`; list the server's items (about 28: medkit, toolbox, bedroll ...) with
+      `tk api POST /items/search '{"filters":{"gameserverId":["<gameServerId>"]},"limit":5}'`; create a
+      shop listing (it needs at least one item) with `tk api POST /shop/listing/
+      '{"gameServerId":"<gameServerId>","name":"Test item","price":100,"draft":false,"items":[{"itemId":"<itemId>","amount":1}]}'`
+      and change its price with `tk api PUT /shop/listing/<listingId> '{"price":150}'`; read a module
+      variable with `tk api POST /variables/search
+      '{"filters":{"key":["<key>"],"moduleId":["<moduleId>"]}}'` (the module id from `tk api POST
+      /module/search '{"filters":{"name":["<takaroModule>"]}}'`, which also lists its versions); read a
+      setting with `tk api GET '/settings/<key>?gameServerId=<gameServerId>'` and change it with `tk api
+      POST '/settings/<key>?gameServerId=<gameServerId>' '{"value":"<value>"}'`; install the module again
+      with another config with `tk api POST /module/installation/ '{"versionId":"<versionId>",
+      "gameServerId":"<gameServerId>","userConfig":"{\"<option>\":<value>}","systemConfig":"{}"}'` (both
+      configs are JSON strings). The request and response types of every endpoint are in
+      node_modules/@takaro/apiclient/dist/generated/api.d.ts.
+      A refusal a module shows the player (a TakaroUserError: not enough money, a changed price) ends its
+      execution with `success false` and the message in its log and in the player's messages: judge a claim
+      by what the player was told, the balance and the state you read back, never by `success` alone.
+      Evidence: a takaro claim counts only with files saved by tk on this surface; a file of the checkout or
+      a check log does not count. Add `--save <name>` (first or last) to the tk call that shows it, for
+      example `{{ .ToolsDir }}/tk --save t1-buy.txt chat '/shop 1 1 buy'`: it writes the command line, its
+      output and exit code to <name>, a new bare file name of A-Z a-z 0-9 . _ - in the evidence directory,
+      which you then cite. Save the state before, the action and the state after (a balance, a variable, a
+      listing read back). The API allows about 5 requests a second and tk paces itself; do not poll in a
+      loop. Game server settings and the player's roles you change outlive this run: set them back
+      before you finish. tk refuses what would break the environment (deleting a game server or a simulator object,
+      creating another simulated server), API key management and feature flag writes, and paths with
+      `.`, `..`, `//`, `%`, `\`, `#` or white space.
+    tools:
+      - "Bash({{ .ToolsDir }}/tk *)"

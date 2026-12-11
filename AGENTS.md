@@ -61,6 +61,15 @@ docker compose -f dev/minecraft/docker-compose.yml up -d paper bot
 
 **For verification agents**: The "app" here is a game server connected to Takaro. Use the bot service at `http://localhost:${BOT_PORT:-3101}` to exercise modules. See `references/bot-api.md` in the skill for the API. Check `dev/minecraft/.env` for the actual `BOT_PORT` value.
 
+## Factory tickets
+
+Factory (`.factory/`) changes one module per ticket. Tag each `## Acceptance` bullet with the surface that can prove it:
+
+- `[surface: takaro]` for what the module does in a game: a command's answer, a refusal, a balance, items, a variable. The exercise drives the installed module on a real Takaro staging domain with a simulated game server and player.
+- `[surface: repo]` for static facts of the checkout: the version bump, `minTakaroVersion`, what a module test covers.
+
+`registry/` is not generated inside the review rounds: a step after the last round runs `npm run registry:build` once, so a ticket does not claim the regenerated registry.
+
 ## Available Tools
 
 - **`scripts/takaro-auth.sh`** - Authenticate with the Takaro API
