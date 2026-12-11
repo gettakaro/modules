@@ -1,0 +1,21 @@
+# Factory project file for gettakaro/modules (named by the task's `project:`). Read from the commit each
+# run checks out, so a change takes effect once it is merged to main.
+
+# What a module fix may touch: modules/<name>/ and the generated registry/. Everything else, the build,
+# the tests, CI and the dependency manifests included, is for a human. Evaluated by the coordinator on the
+# diff it is about to push (docs/CONTRACTS.md section 15, Protected paths), never from what the agent
+# reports: the FIRST rule with a glob matching a changed path decides it, `allow` leaves the path
+# unprotected, anything else caps the pull request at draft and blocks the ticket. So the order matters:
+# manifests and npm config anywhere (also inside modules/) first, then the allowed trees, then a
+# catch-all `**` for every other path. Dependencies stay at the default (added or bumped: deny).
+policy:
+  changes:
+    - paths: ["**/package.json", "**/package-lock.json", "**/.npmrc", "**/.gitattributes"]
+      decide: human
+      why: dependency manifests and npm or git settings decide what the check installs and runs
+    - paths: ["modules/**", "registry/**"]
+      decide: allow
+      why: what a module fix is for
+    - paths: ["**"]
+      decide: human
+      why: anything outside modules/ and registry/ (CI, build, tests, scripts, schemas, Factory config) is for a human

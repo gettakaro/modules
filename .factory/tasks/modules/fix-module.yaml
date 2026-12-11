@@ -1,0 +1,95 @@
+# Make one focused fix to one module of the registry: a person approves the ticket, an agent changes the
+# module and rebuilds registry/, the full check runs, and Factory opens a pull request against main for a
+# human to review and merge. Nothing merges by itself.
+#
+# Started by its queue, triggers/fix-module.yaml, for the next ready ticket, or by hand:
+# factory run start modules.fix-module --ticket <id>. The ticket is written in Factory; GitHub issues are
+# not imported.
+api_version: factory/v1alpha1
+kind: Task
+metadata:
+  name: fix-module
+  display:
+    description: Fix one Takaro module from a ticket, bump its version, rebuild registry/, check, and open a pull request
+spec:
+  workspace:
+    repo: git@github.com:gettakaro/modules.git
+    ref: main  # every run starts from the fetched tip of main
+    # Installed again in every workspace the runner materialises, so the agent can run the build and
+    # registry commands. node_modules is left out of the snapshots by the default ephemeral globs.
+    prepare:
+      run: [npm, ci, --ignore-scripts]
+      timeout: 300s
+      cache: {npm_config_cache: npm}
+    ephemeral: [dist]
+  project: .factory/project.yaml
+  merge: manual  # a person reviews and merges; CI's check "Build, typecheck and test" decides if it is safe
+  # Settled by the check step below, which reports K1 when the whole check passed; without a settled
+  # claim the pull request would always be a draft.
+  claims:
+    - id: K1
+      text: the repository check passes (build, typecheck, tests, module tests, registry check)
+      by: [check]
+  steps:
+    # A person approves the ticket before any agent runs.
+    - id: approve-ticket
+      kind: gate
+      gate: approve
+      title: Approve this ticket for an agent to fix the module it names
+    - id: implement
+      kind: agent
+      harness: claude
+      model: opus
+      prompt: prompts/fix-module.md
+      # Exactly these commands, no arguments beyond them (the grant is matched as written).
+      tools:
+        - Read
+        - Grep
+        - Glob
+        - Edit
+        - Write
+        - "Bash(npm run build)"
+        - "Bash(npm run typecheck)"
+        - "Bash(npm test)"
+        - "Bash(npm run test:modules)"
+        - "Bash(npm run registry:build)"
+        - "Bash(npm run registry:check)"
+      tool_policy: workspace_write
+      limits: {timeout_s: 3600, max_turns: 150, max_budget_usd: 10}
+      result: schemas/implementation.json
+    # The repository's own check, as CI runs it. It reports K1 only when every command passed. A failing
+    # check ends the run: no pull request opens.
+    - id: check
+      kind: check
+      run:
+        - sh
+        - -c
+        - >-
+          npm ci && npm run build && npm run typecheck && npm test && npm run test:modules && npm run registry:check
+          && printf '%s' '{"findings":[],"claims":[{"id":"K1","outcome":"confirmed"}]}' > "$FACTORY_FINDINGS_FILE"
+      timeout_s: 1200
+      retries: 1
+    - id: adjudicate
+      kind: check
+      builtin: adjudicate
+      inputs: [check]
+    - id: describe
+      kind: agent
+      harness: claude
+      model: sonnet
+      prompt: prompts/describe.md
+      tools: [Read, Grep, Glob]
+      tool_policy: read_only
+      limits: {timeout_s: 300, max_turns: 10, max_budget_usd: 0.5}
+      result: schemas/pull-request.json
+      inputs: [implement, adjudicate]
+    # The coordinator commits the workspace on the run's base commit, pushes the run's own branch and
+    # opens the pull request. The agent has no GitHub access.
+    - id: pr
+      kind: output
+      tier: write
+      pull_request:
+        from: describe
+        ready: true
+        base: main
+        branch: "factory/{{ .Ticket.ID }}-{{ .Run }}"
