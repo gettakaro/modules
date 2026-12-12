@@ -63,7 +63,7 @@ docker compose -f dev/minecraft/docker-compose.yml up -d paper bot
 
 ## Factory tickets
 
-Factory (`.factory/`) changes one module per ticket. Tag each `## Acceptance` bullet with the surface that can prove it:
+Factory (`.factory/`) changes one module per ticket. Give the ticket an id that starts with `MOD-` (`MOD-2`): the queue takes only those, because the same Factory instance also serves other repositories. Tag each `## Acceptance` bullet with the surface that can prove it:
 
 - `[surface: takaro]` for what the module does in a game: a command's answer, a refusal, a balance, items, a variable. The exercise drives the installed module on a real Takaro staging domain with a simulated game server and player.
 - `[surface: repo]` for static facts of the checkout: the version bump, `minTakaroVersion`, what a module test covers.
