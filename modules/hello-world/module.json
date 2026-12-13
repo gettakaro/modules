@@ -2,7 +2,7 @@
   "name": "hello-world",
   "author": "Takaro",
   "description": "A simple hello world module for testing",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "supportedGames": [
     "all"
   ],
@@ -16,8 +16,8 @@
         {
           "name": "name",
           "type": "string",
-          "defaultValue": "World",
-          "helpText": "The name to greet",
+          "defaultValue": "-",
+          "helpText": "The name to greet; leave it out to be greeted yourself",
           "position": 0
         }
       ]
