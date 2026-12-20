@@ -26,7 +26,7 @@ tk balance                        the player's currency on the simulated server
 tk messages                       every message the player got since the environment came up
 tk facts                          the ids of this environment (server, persona, player, module)
 --save <name>, first or last on any of them, also writes the command line, its output and exit code
-to <name>, a new file (A-Z a-z 0-9 . _ -) in the evidence directory $FACTORY_ARTIFACTS_DIR.
+to <name>, a new file (A-Z a-z 0-9 . _ -) in the evidence directory $FACTORY_EVIDENCE_DIR.
 Every call ends with "tk: exit <n>" on stderr.
 EOF
   exit 2
@@ -191,8 +191,8 @@ if [[ -z $save ]]; then
   exit "$code"
 fi
 
-dir=${FACTORY_ARTIFACTS_DIR:-}
-[[ -n $dir && -d $dir && ! -L $dir ]] || fail "FACTORY_ARTIFACTS_DIR is not an existing directory; --save writes only into the exercise step's evidence directory"
+dir=${FACTORY_EVIDENCE_DIR:-}
+[[ -n $dir && -d $dir && ! -L $dir ]] || fail "FACTORY_EVIDENCE_DIR is not an existing directory; --save writes only into the exercise step's evidence directory"
 [[ $save =~ ^[A-Za-z0-9._-]+$ && $save != . && $save != .. ]] || fail "--save $save is refused: a bare file name of A-Z a-z 0-9 . _ -"
 out=$dir/$save
 (set -C && : >"$out") 2>/dev/null || fail "$out already exists; pick another name"
