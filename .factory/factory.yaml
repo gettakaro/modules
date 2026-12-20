@@ -1,0 +1,11 @@
+# The Instance of this configuration source (Factory's factory.yaml, beside tasks/).
+api_version: factory/v1alpha1
+kind: Instance
+metadata:
+  name: factory
+spec:
+  # The Takaro instance shows the name of the first of its sources that has an Instance, and this
+  # source is loaded first.
+  display_name: Takaro
+  # The prefix of this source's tickets; its queue takes MOD-<n> (tasks/modules/triggers).
+  ticket_prefix: MOD
