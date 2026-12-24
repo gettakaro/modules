@@ -37,14 +37,14 @@
         "default": 7,
         "minimum": 0,
         "maximum": 30,
-        "description": "How long players can still claim the rewards they reached after the season ended. 0 = unclaimed rewards are gone when the season ends. Set it before a season starts: a longer window does not apply to a season that is already running."
+        "description": "How long players can still claim the rewards they reached after the season ended. 0 = unclaimed rewards are gone when the season ends. Fixed when a season starts: a change applies from the next season."
       },
       "xpPerTier": {
         "title": "XP per tier",
         "type": "integer",
         "default": 500,
         "minimum": 1,
-        "description": "Season XP needed for each tier. Tier 3 needs 3 x this amount."
+        "description": "Season XP needed for each tier. Tier 3 needs 3 x this amount. Fixed when a season starts."
       },
       "tierCount": {
         "title": "Number of tiers",
@@ -52,7 +52,7 @@
         "default": 20,
         "minimum": 1,
         "maximum": 100,
-        "description": "How many reward tiers a season has. XP above the last tier still counts for the leaderboard."
+        "description": "How many reward tiers a season has. XP above the last tier still counts for the leaderboard. Fixed when a season starts."
       },
       "freeCurrency": {
         "title": "Free reward per tier (currency)",
@@ -71,7 +71,7 @@
       "tiers": {
         "title": "Custom tier rewards",
         "type": "array",
-        "description": "Give a tier its own rewards. A row replaces both default rewards of that tier completely. Items: use the item picker; item codes like minecraft:diamond work too. Quality is optional (7 Days to Die: 1-6). Tiers are claimed in order: changing the reward of a tier a player already claimed does not pay again.",
+        "description": "Give a tier its own rewards. A row replaces both default rewards of that tier completely. Items: use the item picker; item codes like minecraft:diamond work too. Quality is optional (7 Days to Die: 1-6). A season copies its tiers and rewards when it starts: changes here (also XP per tier and the number of tiers) apply from the next season.",
         "default": [
           {
             "tier": 10,
@@ -210,8 +210,8 @@
       "killLogPattern": {
         "title": "PvP kill log pattern",
         "type": "string",
-        "default": "^(?:\\S+ \\S+ INF )?GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'$",
-        "description": "For games that only report PvP kills in the server log (7 Days to Die). A regular expression with the groups victim and killer. Chat lines never count. Empty = off; games that report the attacker in the death event need nothing here."
+        "default": "^(?:\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d \\d+\\.\\d+ INF )?GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'$",
+        "description": "For games that only report PvP kills in the server log. A regular expression with the groups victim and killer. The default is 7 Days to Die's kill line and only runs on 7 Days to Die servers; on another game set your own pattern (anchor it with ^ and $). Chat lines and command echoes never count. Empty = off; games that report the attacker in the death event need nothing here."
       },
       "dailyLoginXp": {
         "title": "XP for the first login of the day",

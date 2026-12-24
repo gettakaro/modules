@@ -1,9 +1,5 @@
 import { data, takaro } from '@takaro/helpers';
-import { createContext, loadState, pvpKill } from './sp-helpers.js';
-
-// 7 Days to Die also sends every chat line as a log line: a player could type a fake kill message.
-// Anchored to the start, so a player name that contains this text cannot hide a real kill line.
-const CHAT_LINE = /^(?:\S+ \S+ INF )?(?:Chat handled by mod '[^']*': )?Chat \(from '/;
+import { createContext, loadState, pvpKill, playerText, is7d2d, DEFAULT_KILL_LOG_PATTERN } from './sp-helpers.js';
 
 /** Online players of this game server with their name. Killer and victim are both online at kill time. */
 async function onlinePlayers(gameServerId) {
@@ -33,7 +29,9 @@ async function main() {
   const ctx = createContext(data);
   const pattern = ctx.cfg.killLogPattern;
   const msg = String((eventData && eventData.msg) || '').trim();
-  if (ctx.cfg.pvpKillXp <= 0 || !pattern || !msg || CHAT_LINE.test(msg)) return;
+  // A server log also carries text players choose (chat lines, console command echoes): such a line
+  // never counts, whatever the pattern says.
+  if (ctx.cfg.pvpKillXp <= 0 || !pattern || !msg || playerText(msg)) return;
 
   let match;
   try {
@@ -46,6 +44,12 @@ async function main() {
   const victimName = match.groups.victim.trim();
   const killerName = match.groups.killer.trim();
   if (victimName === killerName) return;
+  // The built-in pattern is 7 Days to Die's kill line. On another game a log line of that shape could
+  // be player text, so there the admin has to set a pattern for that game.
+  if (pattern === DEFAULT_KILL_LOG_PATTERN && !(await is7d2d(ctx))) {
+    console.log('season-pass: the default kill log pattern only runs on 7 Days to Die: set "PvP kill log pattern" for this game');
+    return;
+  }
 
   const { state } = await loadState(ctx);
   if (!state.current) return;

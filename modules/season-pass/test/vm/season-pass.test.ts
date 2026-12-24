@@ -24,7 +24,7 @@ const SMALL = {
   tierUpBroadcast: 'off',
 };
 
-type Season = { id: string; n: number; name: string; startMs: number; endMs: number; endedMs?: number };
+type Season = { id: string; n: number; name: string; startMs: number; endMs: number; endedMs?: number; graceDays?: number; rules?: unknown };
 const season = (over: Partial<Season> = {}): Season => ({
   id: SID,
   n: 1,
@@ -36,7 +36,8 @@ const season = (over: Partial<Season> = {}): Season => ({
 
 const scope = (t: ModuleTest) => ({ gameServerId: t.gameServerId, moduleId: t.moduleId });
 function seedState(t: ModuleTest, state: Record<string, unknown> = {}) {
-  const value = { current: season(), previous: null, stopped: false, count: 1, token: 'seed', ...state };
+  // `previous` (one ended season) is the shape version 1.0.0 wrote first: it must keep loading.
+  const value = { current: season(), stopped: false, count: 1, token: 'seed', ...state };
   t.variables.insert({ key: 'sp_season', value: JSON.stringify(value), ...scope(t) });
 }
 const seedXp = (t: ModuleTest, playerId: string, value: number, sid = SID) =>
@@ -49,7 +50,29 @@ const pending = (t: ModuleTest) => rowsLike(t, 'sp_pending:').map((r) => JSON.pa
 const seedRow = (t: ModuleTest, key: string, value: string, playerId?: string) =>
   t.variables.insert({ key, value, ...(playerId ? { playerId } : {}), ...scope(t) });
 
-const state = (t: ModuleTest) => JSON.parse(t.variables.all.find((r) => r.key === 'sp_season')!.value);
+const state = (t: ModuleTest) => {
+  const s = JSON.parse(t.variables.all.find((r) => r.key === 'sp_season')!.value);
+  return { ...s, previous: s.ended?.at(-1) ?? null };
+};
+/** The leaderboard row, built from the season's XP rows (what granting that XP would have written). */
+function seedBoard(t: ModuleTest, sid = SID, startMs = NOW_MS - 5 * DAY) {
+  const rows = t.variables.all
+    .filter((r) => r.key === `sp_xp:${sid}`)
+    .map((r) => [r.playerId, Number(r.value)] as [string, number])
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 25);
+  t.variables.insert({ key: 'sp_top', value: JSON.stringify({ sid, start: startMs, rows }), ...scope(t) });
+}
+const board = (t: ModuleTest) => JSON.parse(t.variables.all.find((r) => r.key === 'sp_top')?.value ?? '{"rows":[]}');
+/** The copy of the tiers and rewards a season takes when it starts (SMALL). */
+const RULES = { x: 100, n: 5, f: 10, p: 25, c: [[5, 100, [], 300, []]] };
+const is7d2d = (t: ModuleTest) =>
+  t.client.stubs.gameserver.gameServerControllerGetOne!.callsFake(async (id: string) => ({
+    data: { data: { id, name: 'Test server', type: 'GENERIC', game: '7d2d', connectorName: 'takaro-7d2d' } },
+  }) as any);
+const setClock = (t: ModuleTest, ms: number) => {
+  (t as any).contextOverride.Date.now = () => ms;
+};
 const num = (t: ModuleTest, key: string, playerId: string) => {
   const r = t.variables.all.find((v) => v.key === key && v.playerId === playerId);
   return r ? Number(r.value) : 0;
@@ -171,6 +194,7 @@ const tests = [
       seedXp(this, this.otherPlayers[1]!.player.id, 120);
       seedXp(this, this.otherPlayers[2]!.player.id, 990);
       seedXp(this, this.player.id, 30);
+      seedBoard(this);
     },
     test: async function () {
       ok(await this.runCommand('seasonend'));
@@ -202,6 +226,7 @@ const tests = [
     setup: function () {
       seedState(this, { current: season({ endMs: NOW_MS - 1000 }) });
       seedXp(this, this.player.id, 250);
+      seedBoard(this);
       seedClaimed(this, this.player.id, 1, 'f');
     },
     test: async function () {
@@ -212,6 +237,8 @@ const tests = [
       expect(s.current.name).to.equal('Season 2');
       expect(s.current.id).to.not.equal(SID);
       expect(s.count).to.equal(2);
+      // The rollover reads the small board, not every XP row: the tick keeps its time for playtime XP.
+      expect(this.client.stubs.variable.variableControllerSearch!.callCount).to.be.at.most(4);
       expect(broadcasts(this)).to.deep.equal([
         `Season 1 is over! Top players: 1. ${this.player.name} (tier 2)`,
         'Unclaimed rewards of Season 1 can be claimed with /passclaim for 7 more days.',
@@ -289,6 +316,7 @@ const tests = [
     setup: function () {
       seedState(this, { current: null, previous: season({ endMs: NOW_MS - DAY, endedMs: NOW_MS - DAY }) });
       seedXp(this, this.player.id, 200);
+      seedBoard(this);
     },
     test: async function () {
       ok(await this.runCommand('pass'));
@@ -468,6 +496,7 @@ const tests = [
     otherPlayers: [{ name: 'Killer' }],
     setup: function () {
       seedState(this);
+      is7d2d(this);
     },
     test: async function () {
       const killer = this.otherPlayers[0]!;
@@ -475,6 +504,10 @@ const tests = [
       ok(await log(`Chat (from 'Steam_1', entity id '171', to 'Global'): 'Killer': ${KILL_LINE}`));
       ok(await log(`2026-12-10T12:00:00 123.4 INF Chat handled by mod 'CSMM Patrons': Chat (from 'Steam_1', entity id '171', to 'Global'): 'Killer': ${KILL_LINE}`));
       ok(await log(`something before ${KILL_LINE}`));
+      // Not a real timestamp in front: any two words used to pass.
+      ok(await log(`fake line INF ${KILL_LINE}`));
+      // A console command echo carries text a player chose.
+      ok(await log(`2026-12-10T12:00:00 123.4 INF Executing command 'say "${KILL_LINE}"' by Telnet`));
       ok(await log("GMSG: Player 'Killer' killed by 'Killer'"));
       ok(await log("GMSG: Player 'Victim' killed by 'Stranger'"));
       expect(xp(this, killer.player.id)).to.equal(0);
@@ -495,6 +528,7 @@ const tests = [
     otherPlayers: [{ name: 'Killer' }, { name: 'Killer' }],
     setup: function () {
       seedState(this);
+      is7d2d(this);
     },
     test: async function () {
       ok(await this.runHook('on-kill-log', { eventData: { msg: KILL_LINE }, withPlayer: false }));
@@ -673,10 +707,17 @@ const tests = [
     test: async function () {
       const results = await Promise.all(Array.from({ length: 4 }, () => this.runCommand('passclaim')));
       expect(results.some((r) => r.success), JSON.stringify(results.map((r) => r.logs))).to.be.true;
+      // A claim that meets another one on the counter steps back: what is paid always matches the counters.
+      expect(balance(this)).to.equal(claimed(this, this.player.id, 'f') * 10 + claimed(this, this.player.id, 'p') * 25);
+      expect(balance(this)).to.be.at.least(10);
+      // Whatever the race left open is paid by the next command, once.
+      await this.runCommand('passclaim');
       expect(balance(this)).to.equal(3 * 10 + 3 * 25);
       expect(addCurrency(this).callCount).to.equal(6);
       expect(claimed(this, this.player.id, 'f')).to.equal(3);
       expect(claimed(this, this.player.id, 'p')).to.equal(3);
+      await this.runCommand('passclaim');
+      expect(addCurrency(this).callCount).to.equal(6);
     },
   }),
 
@@ -727,6 +768,11 @@ const tests = [
       ok(await this.runCommand('passclaim'));
       expect(this.pms()[3]).to.equal('Claimed 1 reward (tier 3): 40 coins.');
       expect(balance(this)).to.equal(40);
+      // One counter call for the whole jump to tier 3, none for the track without any reward.
+      const calls = this.client.stubs.variable.variableControllerIncrement!.getCalls().map((c) => c.args[0] as any);
+      expect(calls.filter((c) => c.key === `sp_claimed:${SID}:f`).map((c) => c.amount)).to.deep.equal([3]);
+      expect(calls.filter((c) => c.key === `sp_claimed:${SID}:p`)).to.have.length(0);
+      expect(claimed(this, this.player.id, 'f')).to.equal(3);
       expect(failed(this, await this.runCommand('passclaim'))).to.match(/^Nothing to claim right now/);
     },
   }),
@@ -749,6 +795,8 @@ const tests = [
         '1 reward could not be delivered now and is saved for you. Type /passclaim again later.',
       ]);
       expect(pending(this)).to.deep.equal([{ currency: 10, tries: 0, why: 'Season 1 tier 1 free' }]);
+      // A saved reward waits 30 days at most: it can never fill the variable quota for good.
+      expect(rowsLike(this, 'sp_pending:')[0]!.expiresAt).to.equal(new Date(NOW_MS + 30 * DAY).toISOString());
       ok(await this.runCommand('pass'));
       expect(this.pms()[4]).to.equal('Rewards to claim: 1. Type /passclaim');
       // Two retries at the same moment pay the saved reward once.
@@ -809,34 +857,43 @@ const tests = [
 
   createModuleTest({
     ...base,
-    name: 'economy off: currency rewards are saved (not lost) and paid once the economy is on; items are still given',
+    name: 'economy off: a tier that pays currency is not claimed (no saved rows), it waits until the economy is on',
     settings: ECONOMY_OFF,
-    userConfig: { ...SMALL, tiers: [{ tier: 2, freeCurrency: 0, freeItems: [{ item: 'minecraft:diamond', amount: 2 }], premiumCurrency: 0 }] },
+    // Tier 1 = items only, tier 2 = 10 coins (default), tier 3 = items only.
+    userConfig: {
+      ...SMALL,
+      tiers: [
+        { tier: 1, freeCurrency: 0, freeItems: [{ item: 'minecraft:diamond', amount: 2 }], premiumCurrency: 0 },
+        { tier: 3, freeCurrency: 0, freeItems: [{ item: 'minecraft:emerald', amount: 1 }], premiumCurrency: 0 },
+      ],
+    },
     permissions: [],
     setup: function () {
       seedState(this);
-      seedXp(this, this.player.id, 200);
+      seedXp(this, this.player.id, 300);
       itemNames(this);
     },
     test: async function () {
+      const off = '2 rewards are waiting: the economy is off on this server, so coins cannot be paid. Nothing is lost: ask an admin, then type /passclaim';
       ok(await this.runCommand('passclaim'));
-      expect(this.pms()).to.deep.equal([
-        'Claimed 2 rewards (tiers 1-2): 2x diamond.',
-        '1 coins reward is saved for you: the economy is off on this server. Ask an admin, then type /passclaim',
-      ]);
-      expect(giveItem(this).firstCall.args[2]).to.deep.equal({ name: 'minecraft:diamond', amount: 2, quality: '' });
-      // Still off: the saved reward waits, untouched.
+      // The item tier before the currency tier is given; the track stops at the currency tier.
+      expect(this.pms()).to.deep.equal(['Claimed 1 reward (tier 1): 2x diamond.', off]);
+      expect(claimed(this, this.player.id, 'f')).to.equal(1);
       ok(await this.runCommand('passclaim'));
-      expect(this.pms()[2]).to.equal('1 coins reward is saved for you: the economy is off on this server. Ask an admin, then type /passclaim');
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms().slice(2)).to.deep.equal([off, off]);
+      // However often the player tries: no counter taken, no saved row, nothing paid.
+      expect(claimed(this, this.player.id, 'f')).to.equal(1);
+      expect(pending(this)).to.deep.equal([]);
       expect(addCurrency(this).callCount).to.equal(0);
-      expect(pending(this)).to.deep.equal([{ currency: 10, tries: 0, why: 'Season 1 tier 1 free' }]);
+      expect(giveItem(this).callCount).to.equal(1);
       this.client.stubs.settings.settingsControllerGetOne!.callsFake(async (key: string) => ({
         data: { data: { key, value: (ECONOMY_ON as Record<string, string>)[key] } },
       }) as any);
       ok(await this.runCommand('passclaim'));
-      expect(this.pms()[3]).to.equal('Saved rewards delivered: 10 coins.');
+      expect(this.pms()[4]).to.equal('Claimed 2 rewards (tiers 2-3): 10 coins, 1x emerald.');
       expect(balance(this)).to.equal(10);
-      expect(pending(this)).to.deep.equal([]);
+      expect(claimed(this, this.player.id, 'f')).to.equal(3);
     },
   }),
 
@@ -948,6 +1005,7 @@ const tests = [
       this.otherPlayers.forEach((p, i) => seedXp(this, p.player.id, 1000 - i * 100));
       seedXp(this, this.player.id, 50);
       seedXp(this, this.player.id, 99999, 'old-season');
+      seedBoard(this);
     },
     test: async function () {
       ok(await this.runCommand('passtop'));
@@ -958,7 +1016,7 @@ const tests = [
         '3. P3 - tier 5 (800 XP)',
         '4. P4 - tier 5 (700 XP)',
         '5. P5 - tier 5 (600 XP)',
-        'Your rank: 7 of 7 (tier 0, 50 XP).',
+        'Your rank: 7 (tier 0, 50 XP).',
       ]);
       ok(await this.runCommand('passtop', { page: 2 }));
       expect(this.pms().slice(7)).to.deep.equal(['Top of Season 1, page 2/2:', '6. P6 - tier 5 (500 XP)', `7. ${this.player.name} - tier 0 (50 XP)`]);
@@ -1035,7 +1093,469 @@ const tests = [
       expect(state(this).current.name).to.equal('Season 1');
     },
   }),
+  // ---------------- review fixes ----------------
+  createModuleTest({
+    ...base,
+    name: 'time budget: no new claim starts after 15 s; what was claimed is paid, the rest waits for the next passclaim',
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      seedXp(this, this.player.id, 500);
+      const store = this.variables;
+      let claims = 0;
+      this.client.stubs.variable.variableControllerIncrement!.callsFake(async (input: any) => {
+        // The second claim is slow: the run is 16 s old when its counter call comes back.
+        if (input.key.startsWith('sp_claimed:') && ++claims === 2) setClock(this, NOW_MS + 16000);
+        return { data: { data: { ...store.increment(input, NOW) } } } as any;
+      });
+    },
+    test: async function () {
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()).to.deep.equal(['Claimed 2 rewards (tiers 1-2): 20 coins.', '3 more rewards to claim: type /passclaim again.']);
+      // Tier 2 was claimed before the time ran out, so it is paid; tier 3 was never claimed.
+      expect(claimed(this, this.player.id, 'f')).to.equal(2);
+      expect(balance(this)).to.equal(20);
+      setClock(this, NOW_MS);
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()[2]).to.equal('Claimed 3 rewards (tiers 3-5): 120 coins.');
+      expect(balance(this)).to.equal(140);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'saved reward: paid before its row is removed; a row left "paying" by a cut-off run is reported, never paid again',
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      this.variables.insert({
+        key: 'sp_pending:1',
+        value: JSON.stringify({ currency: 10, tries: 0, why: 'Season 1 tier 1 free' }),
+        playerId: this.player.id,
+        expiresAt: new Date(NOW_MS + 20 * DAY).toISOString(),
+        ...scope(this),
+      });
+      // The run "dies" after paying: the row cannot be removed.
+      this.client.stubs.variable.variableControllerDelete!.callsFake(async (id: string) => {
+        const row = this.variables.all.find((r) => r.id === id);
+        if (row?.key.startsWith('sp_pending:')) throw timeout();
+        this.variables.delete(id, NOW);
+        return { data: {} } as any;
+      });
+    },
+    test: async function () {
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()).to.deep.equal(['Saved rewards delivered: 10 coins.']);
+      expect(balance(this)).to.equal(10);
+      const row = rowsLike(this, 'sp_pending:')[0]!;
+      expect(JSON.parse(row.value).state).to.equal('paying');
+      expect(row.expiresAt).to.equal(new Date(NOW_MS + 20 * DAY).toISOString());
+      // The marked row is never delivered a second time: the player is sent to an admin, the log names the row.
+      const again = await this.runCommand('passclaim');
+      ok(again);
+      expect(this.pms()[1]).to.equal('Some rewards may not have arrived. Please ask an admin.');
+      expect(JSON.stringify(again.logs)).to.include('UNPAID? saved reward sp_pending:1');
+      expect(balance(this)).to.equal(10);
+      expect(addCurrency(this).callCount).to.equal(1);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'saved reward: no clear answer when taking it = not delivered now, reported, still there',
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      seedRow(this, 'sp_pending:1', JSON.stringify({ currency: 10, tries: 0, why: 'Season 1 tier 1 free' }), this.player.id);
+      this.client.stubs.variable.variableControllerUpdate!.onFirstCall().rejects(timeout());
+    },
+    test: async function () {
+      const r = await this.runCommand('passclaim');
+      ok(r);
+      expect(this.pms()).to.deep.equal(['Some rewards may not have arrived. Please ask an admin.']);
+      expect(JSON.stringify(r.logs)).to.include('UNPAID? saved reward sp_pending:1');
+      expect(addCurrency(this).callCount).to.equal(0);
+      expect(pending(this)).to.deep.equal([{ currency: 10, tries: 0, why: 'Season 1 tier 1 free' }]);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'saved reward: retried however often it failed before (no drop after 10 tries), its 30-day expiry stays',
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      this.variables.insert({
+        key: 'sp_pending:1',
+        value: JSON.stringify({ currency: 10, tries: 50, why: 'Season 1 tier 1 free' }),
+        playerId: this.player.id,
+        expiresAt: new Date(NOW_MS + 3 * DAY).toISOString(),
+        ...scope(this),
+      });
+      addCurrency(this).onFirstCall().rejects(refused());
+    },
+    test: async function () {
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()).to.deep.equal(['1 reward could not be delivered now and is saved for you. Type /passclaim again later.']);
+      expect(pending(this)).to.deep.equal([{ currency: 10, tries: 51, why: 'Season 1 tier 1 free' }]);
+      expect(rowsLike(this, 'sp_pending:')[0]!.expiresAt).to.equal(new Date(NOW_MS + 3 * DAY).toISOString());
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()[1]).to.equal('Saved rewards delivered: 10 coins.');
+      expect(balance(this)).to.equal(10);
+      expect(pending(this)).to.deep.equal([]);
+      expect(this.variables.versionlessUpdates).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'saved rewards: at most 10 per command, the rest with the next command',
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      for (let i = 0; i < 12; i++) seedRow(this, `sp_pending:${i}`, JSON.stringify({ currency: 1, tries: 0, why: 'test' }), this.player.id);
+    },
+    test: async function () {
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()).to.deep.equal(['Saved rewards delivered: 10 coins.', '2 more rewards to claim: type /passclaim again.']);
+      expect(pending(this)).to.have.length(2);
+      ok(await this.runCommand('passclaim'));
+      expect(balance(this)).to.equal(12);
+      expect(pending(this)).to.have.length(0);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'claim window: fixed when the season starts; changing the setting later neither reopens nor closes it',
+    // Live setting: 30 days. Each season keeps the number it started with.
+    userConfig: { ...SMALL, claimGraceDays: 30, mobKillXp: 20 },
+    permissions: [],
+    setup: function () {
+      seedState(this, {
+        current: season({ id: '3-c', n: 3, name: 'Season 3', graceDays: 0 }),
+        ended: [
+          // Started with 1 day, ended 2 days ago: closed, whatever the setting says now.
+          season({ id: '1-a', name: 'Season 1', endMs: NOW_MS - 2 * DAY, endedMs: NOW_MS - 2 * DAY, graceDays: 1 }),
+          // Started with 7 days, ended 6 days ago: open.
+          season({ id: '2-b', n: 2, name: 'Season 2', endMs: NOW_MS - 6 * DAY, endedMs: NOW_MS - 6 * DAY, graceDays: 7 }),
+        ],
+        count: 3,
+      });
+      seedXp(this, this.player.id, 500, '1-a');
+      seedXp(this, this.player.id, 100, '2-b');
+    },
+    test: async function () {
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()).to.deep.equal(['Claimed 1 reward (tier 1): 10 coins.']);
+      expect(claimed(this, this.player.id, 'f', '1-a')).to.equal(0);
+      // Rows live until 2 days after the season's own window: the same number, the same end time.
+      const row = rowsLike(this, 'sp_claimed:2-b:f')[0]!;
+      expect(row.expiresAt).to.equal(new Date(NOW_MS - 6 * DAY + 9 * DAY).toISOString());
+      ok(await kill(this));
+      expect(rowsLike(this, 'sp_xp:3-c')[0]!.expiresAt).to.equal(new Date(NOW_MS + 25 * DAY + 2 * DAY).toISOString());
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'claim window: a season ended early counts from the day it ended, and seasonstart stores window + rewards',
+    userConfig: { ...SMALL, claimGraceDays: 3 },
+    permissions: [{ permission: 'SEASON_PASS_MANAGE' }],
+    setup: function () {
+      // Planned to end in 25 days, ended by hand 4 days ago with a 3-day window: closed.
+      seedState(this, { current: null, stopped: true, ended: [season({ endedMs: NOW_MS - 4 * DAY, graceDays: 3 })] });
+      seedXp(this, this.player.id, 500);
+    },
+    test: async function () {
+      expect(failed(this, await this.runCommand('passclaim'))).to.equal('No season is running right now, so there is nothing to claim.');
+      ok(await this.runCommand('seasonstart'));
+      const s = state(this);
+      expect(s.current.graceDays).to.equal(3);
+      expect(s.current.rules).to.deep.equal(RULES);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'an ended season pays by the tiers and rewards it started with, not by today\'s settings',
+    // Season 1 ran with 100 XP per tier and 10 coins. Today: 10 XP per tier, 1,000 coins, 50 tiers.
+    userConfig: { ...SMALL, xpPerTier: 10, tierCount: 50, freeCurrency: 1000, tiers: [] },
+    permissions: [{ permission: 'SEASON_PASS_MANAGE' }],
+    setup: function () {
+      seedState(this, {
+        current: season({ id: '2-b', n: 2, name: 'Season 2', rules: RULES, graceDays: 7 }),
+        ended: [season({ endMs: NOW_MS - DAY, endedMs: NOW_MS - DAY, rules: RULES, graceDays: 7 })],
+        count: 2,
+      });
+      seedXp(this, this.player.id, 250);
+      seedClaimed(this, this.player.id, 1, 'f');
+      seedXp(this, this.player.id, 120, '2-b');
+    },
+    test: async function () {
+      ok(await this.runCommand('pass'));
+      // The running season also keeps its own rules until it ends.
+      expect(this.pms()[0]).to.equal('Season 2: tier 1/5, 120 XP. 80 XP to tier 2. Ends in 25d.');
+      expect(this.pms()[2]).to.equal('Rewards to claim: 2. Type /passclaim');
+      ok(await this.runCommand('passclaim'));
+      // Season 1: tier 2 only (250 XP = tier 2 then, not tier 25 now), 10 coins. Season 2: tier 1, 10 coins.
+      expect(this.pms()[3]).to.equal('Claimed 2 rewards (tiers 1-2): 20 coins.');
+      expect(balance(this)).to.equal(20);
+      expect(claimed(this, this.player.id, 'f')).to.equal(2);
+      expect(claimed(this, this.player.id, 'f', '2-b')).to.equal(1);
+      ok(await this.runCommand('passrewards'));
+      expect(this.pms()[4]).to.match(/^Season 2 rewards, page 1\/1/);
+      // The next season takes today's settings.
+      ok(await this.runCommand('seasonend'));
+      ok(await this.runCommand('seasonstart'));
+      expect(state(this).current.rules).to.deep.equal({ x: 10, n: 50, f: 1000, p: 25, c: [] });
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'several ended seasons keep their claim windows: all are claimed oldest first, ending another season drops only closed ones',
+    userConfig: SMALL,
+    permissions: [{ permission: 'SEASON_PASS_MANAGE' }],
+    setup: function () {
+      const ended = (id: string, n: number, daysAgo: number) =>
+        season({ id, n, name: `Season ${n}`, endMs: NOW_MS - daysAgo * DAY, endedMs: NOW_MS - daysAgo * DAY, graceDays: 7, rules: RULES });
+      seedState(this, {
+        current: season({ id: '4-d', n: 4, name: 'Season 4', graceDays: 7, rules: RULES }),
+        ended: [ended('1-a', 1, 20), ended('2-b', 2, 3), ended('3-c', 3, 1)],
+        count: 4,
+      });
+      seedXp(this, this.player.id, 500, '1-a');
+      seedXp(this, this.player.id, 100, '2-b');
+      seedXp(this, this.player.id, 200, '3-c');
+      seedXp(this, this.player.id, 100, '4-d');
+    },
+    test: async function () {
+      ok(await this.runCommand('pass'));
+      expect(this.pms()[2]).to.equal('Rewards to claim: 4. Type /passclaim');
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()[3]).to.equal('Claimed 4 rewards (tiers 1-2): 40 coins.');
+      const keys = this.client.stubs.variable.variableControllerIncrement!.getCalls()
+        .map((c) => (c.args[0] as any).key as string)
+        .filter((k) => k.startsWith('sp_claimed:'));
+      expect(keys).to.deep.equal(['sp_claimed:2-b:f', 'sp_claimed:3-c:f', 'sp_claimed:3-c:f', 'sp_claimed:4-d:f']);
+      expect(claimed(this, this.player.id, 'f', '1-a')).to.equal(0);
+      // Ending season 4 (by hand, early) keeps the windows of seasons 2 and 3; the closed season 1 goes.
+      ok(await this.runCommand('seasonend'));
+      expect(state(this).ended.map((s: Season) => s.id)).to.deep.equal(['2-b', '3-c', '4-d']);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'leaderboard: XP keeps a small top row up to date; a failed board write never loses XP',
+    userConfig: { ...SMALL, mobKillXp: 4 },
+    setup: function () {
+      seedState(this);
+    },
+    test: async function () {
+      ok(await kill(this));
+      expect(board(this)).to.deep.equal({ sid: SID, start: NOW_MS - 5 * DAY, rows: [[this.player.id, 4]] });
+      // A small gain is not worth a write: the board may be a little behind...
+      ok(await kill(this));
+      expect(board(this).rows).to.deep.equal([[this.player.id, 4]]);
+      // ...passtop still shows the exact XP.
+      ok(await this.runCommand('passtop'));
+      expect(this.pms()[1]).to.equal(`1. ${this.player.name} - tier 0 (8 XP)`);
+      ok(await kill(this));
+      ok(await kill(this));
+      expect(board(this).rows).to.deep.equal([[this.player.id, 16]]);
+      // The board cannot be written: the hook still succeeds and the XP is stored.
+      this.client.stubs.variable.variableControllerUpdate!.rejects(new Error('Request failed with status code 500'));
+      for (let i = 0; i < 4; i++) ok(await kill(this));
+      expect(xp(this, this.player.id)).to.equal(32);
+      expect(board(this).rows).to.deep.equal([[this.player.id, 16]]);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'leaderboard: two hooks writing the board at the same moment both land (version check + one retry)',
+    userConfig: { ...SMALL, mobKillXp: 50 },
+    setup: function () {
+      seedState(this);
+    },
+    test: async function () {
+      // Both runs read "no board yet"; the second create is refused (409), reads again and updates.
+      for (const r of await Promise.all([kill(this), kill(this), kill(this)])) ok(r);
+      expect(xp(this, this.player.id)).to.equal(150);
+      expect(rowsLike(this, 'sp_top')).to.have.length(1);
+      expect((board(this).rows as [string, number][]).map((r) => r[0])).to.deep.equal([this.player.id]);
+      expect(this.variables.versionlessUpdates).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'passtop with many players: top 25 from the board in a few searches, own numbers for everyone else',
+    userConfig: SMALL,
+    otherPlayers: Array.from({ length: 30 }, (_, i) => ({ name: `P${i + 1}` })),
+    setup: function () {
+      seedState(this);
+      this.otherPlayers.forEach((p, i) => seedXp(this, p.player.id, 3000 - i * 100));
+      seedXp(this, this.player.id, 150);
+      seedBoard(this);
+    },
+    test: async function () {
+      ok(await this.runCommand('passtop', { page: 5 }));
+      expect(this.pms()).to.deep.equal([
+        'Top of Season 1, page 5/5:',
+        '21. P21 - tier 5 (1,000 XP)',
+        '22. P22 - tier 5 (900 XP)',
+        '23. P23 - tier 5 (800 XP)',
+        '24. P24 - tier 5 (700 XP)',
+        '25. P25 - tier 5 (600 XP)',
+        'You: tier 1 (150 XP), not in the top 25 yet.',
+      ]);
+      // Season + board, the 25 exact totals, the player's own rows: never one page per 100 players.
+      expect(this.client.stubs.variable.variableControllerSearch!.callCount).to.equal(3);
+      expect(failed(this, await this.runCommand('passtop', { page: 6 }))).to.equal('There are only 5 pages. Try /passtop 5');
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'PvP log on another game: the default (7 Days to Die) pattern does not run',
+    userConfig: { ...SMALL, pvpKillXp: 25 },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }],
+    setup: function () {
+      seedState(this);
+    },
+    test: async function () {
+      // The test server is not 7 Days to Die: there a log line of this shape could be player text.
+      const r = await this.runHook('on-kill-log', { eventData: { msg: KILL_LINE }, withPlayer: false });
+      ok(r);
+      expect(JSON.stringify(r.logs)).to.include('only runs on 7 Days to Die');
+      ok(await this.runHook('on-kill-log', { eventData: { msg: `2026-12-10T12:00:00 123.4 INF ${KILL_LINE}` }, withPlayer: false }));
+      expect(xp(this, this.otherPlayers[0]!.player.id)).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'PvP log on another game: a pattern set by the admin runs; chat lines and command echoes never count',
+    userConfig: { ...SMALL, pvpKillXp: 25, killLogPattern: '(?<victim>\\w+) was killed by (?<killer>\\w+)' },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }],
+    setup: function () {
+      seedState(this);
+    },
+    test: async function () {
+      const killer = this.otherPlayers[0]!;
+      const log = (msg: string) => this.runHook('on-kill-log', { eventData: { msg }, withPlayer: false });
+      ok(await log("Chat (from 'Steam_1', entity id '171', to 'Global'): 'Killer': Victim was killed by Killer"));
+      ok(await log("Executing command 'say Victim was killed by Killer' by Telnet from 10.0.0.1"));
+      expect(xp(this, killer.player.id)).to.equal(0);
+      ok(await log('[PVP] Victim was killed by Killer'));
+      expect(xp(this, killer.player.id)).to.equal(25);
+      expect(this.client.stubs.gameserver.gameServerControllerGetOne!.callCount).to.equal(0);
+    },
+  }),
+  createModuleTest({
+    ...base,
+    name: 'a very big reward table goes into its own row per season and still prices that season after the settings change',
+    userConfig: {
+      ...SMALL,
+      tierCount: 100,
+      tiers: Array.from({ length: 100 }, (_, i) => ({
+        tier: i + 1,
+        freeCurrency: 7,
+        premiumCurrency: 0,
+        freeItems: Array.from({ length: 6 }, (_, j) => ({ item: `some_mod:a_rather_long_item_name_${i}_${j}`, amount: 1 })),
+      })),
+    },
+    permissions: [{ permission: 'SEASON_PASS_MANAGE' }],
+    setup: function () {
+      seedState(this, { current: null, stopped: true, count: 0 });
+      giveItem(this).rejects(refused());
+    },
+    test: async function () {
+      ok(await this.runCommand('seasonstart'));
+      const s = state(this);
+      expect(s.current.rulesRow).to.equal(true);
+      expect(s.current.rules).to.equal(undefined);
+      const row = rowsLike(this, `sp_rules:${s.current.id}`)[0]!;
+      expect(row.value.length).to.be.above(20000);
+      expect(row.expiresAt).to.equal(new Date(s.current.endMs + 9 * DAY).toISOString());
+      seedXp(this, this.player.id, 300, s.current.id);
+      ok(await this.runCommand('seasonend'));
+      expect(state(this).ended[0].rules).to.equal(undefined);
+      // Its rules row is gone: the season pays nothing rather than by today's settings.
+      this.variables.delete(row.id, NOW);
+      expect(failed(this, await this.runCommand('passclaim'))).to.equal('No season is running right now, so there is nothing to claim.');
+      expect(balance(this)).to.equal(0);
+      // With its row: tiers 1-3 at 7 coins each, as stored when the season started.
+      this.variables.insert({ key: row.key, value: row.value, ...scope(this) });
+      ok(await this.runCommand('passclaim'));
+      expect(balance(this)).to.equal(21);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'slow item gives: after 22 s the rest of a claimed tier is saved, not dropped at the cut-off',
+    userConfig: {
+      ...SMALL,
+      tiers: [{ tier: 1, freeCurrency: 0, premiumCurrency: 0, freeItems: [{ item: 'a', amount: 1 }, { item: 'b', amount: 2 }, { item: 'c', amount: 3 }] }],
+    },
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      seedXp(this, this.player.id, 100);
+      itemNames(this);
+      giveItem(this).callsFake(async () => {
+        setClock(this, NOW_MS + 23000);
+        return { data: {} } as any;
+      });
+    },
+    test: async function () {
+      ok(await this.runCommand('passclaim'));
+      expect(giveItem(this).callCount).to.equal(1);
+      expect(this.pms()).to.deep.equal([
+        'Claimed 1 reward (tier 1): 1x a.',
+        '1 reward could not be delivered now and is saved for you. Type /passclaim again later.',
+      ]);
+      expect(pending(this)[0].items).to.deep.equal([{ item: 'b', amount: 2, quality: '' }, { item: 'c', amount: 3, quality: '' }]);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'saved reward: a refused "take" (not a conflict) is told to the player; a row left "paying" is not counted as claimable',
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      seedRow(this, 'sp_pending:1', JSON.stringify({ currency: 10, tries: 0, why: 'x' }), this.player.id);
+      seedRow(this, 'sp_pending:2', JSON.stringify({ currency: 10, tries: 0, why: 'x', state: 'paying', at: 1 }), this.player.id);
+      this.client.stubs.variable.variableControllerUpdate!.onFirstCall().rejects(refused());
+    },
+    test: async function () {
+      ok(await this.runCommand('pass'));
+      expect(this.pms()[2]).to.equal('Rewards to claim: 1. Type /passclaim');
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms().slice(3)).to.deep.equal([
+        'Claiming did not work right now. Nothing was lost: try again in a moment.',
+        'Some rewards may not have arrived. Please ask an admin.',
+      ]);
+      expect(balance(this)).to.equal(0);
+      expect(pending(this)).to.have.length(2);
+    },
+  }),
 ];
+
+
 
 describe('season-pass', () => {
   for (const t of tests) t.run();

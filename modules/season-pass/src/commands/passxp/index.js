@@ -1,5 +1,5 @@
 import { data, TakaroUserError } from '@takaro/helpers';
-import { createContext, loadState, adminXp, playerName, getPog, tierOf, canManage, texts, pmTo, fmt, MAX_ADMIN_XP } from './sp-helpers.js';
+import { createContext, loadState, adminXp, playerName, getPog, tierOf, rulesOf, canManage, texts, pmTo, fmt, MAX_ADMIN_XP } from './sp-helpers.js';
 
 async function main() {
   const { pog, arguments: args } = data;
@@ -24,7 +24,7 @@ async function main() {
     await pmTo(ctx, pog.gameId, `${name} has no season XP to remove.`);
     return;
   }
-  const total = `${fmt(res.xp)} XP, tier ${tierOf(ctx.cfg, res.xp)}`;
+  const total = `${fmt(res.xp)} XP, tier ${tierOf(rulesOf(ctx, state.current), res.xp)}`;
   await pmTo(ctx, pog.gameId, `${res.change > 0 ? 'Gave' : 'Removed'} ${fmt(Math.abs(res.change))} XP ${res.change > 0 ? 'to' : 'from'} ${name}. Now: ${total}.`);
   if (target.playerId !== pog.playerId) {
     const targetPog = target.gameId ? target : await getPog(ctx, target.playerId).catch(() => null);

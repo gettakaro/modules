@@ -1,5 +1,5 @@
 import { data, TakaroUserError } from '@takaro/helpers';
-import { createContext, loadState, endSeason, announceEnd, canManage, texts, pmTo } from './sp-helpers.js';
+import { createContext, loadState, endSeason, ranking, announceEnd, canManage, texts, pmTo } from './sp-helpers.js';
 
 async function main() {
   const { pog } = data;
@@ -9,9 +9,10 @@ async function main() {
   const loaded = await loadState(ctx);
   if (!loaded.state.current) throw new TakaroUserError(`No season is running. Start one with ${t.prefix}seasonstart`);
   // Ended by hand: the next season only starts with seasonstart, also when auto restart is on.
+  const standings = await ranking(ctx, loaded.state.current).catch(() => []);
   const res = await endSeason(ctx, loaded, { restart: false, stopped: true });
   if (!res) throw new TakaroUserError('Someone else just changed the season. Check with ' + t.prefix + 'pass');
-  await announceEnd(ctx, res.ended);
+  await announceEnd(ctx, res.ended, standings);
   await pmTo(ctx, pog.gameId, `${res.ended.name} ended. Start the next season with ${t.prefix}seasonstart`);
 }
 

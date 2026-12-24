@@ -7,8 +7,14 @@ export const MANAGE_PERMISSION = 'SEASON_PASS_MANAGE';
 // Our own payouts carry this reason, so other modules can tell them apart.
 export const REWARD_REASON = 'Season pass';
 
-// One row per installation: { current, previous, stopped, count, token }.
+// One row per installation: { current, ended: [seasons, oldest first], stopped, count, token }.
+// A season carries what it pays (`rules`) and its claim window (`graceDays`), fixed when it starts.
 export const SEASON_KEY = 'sp_season';
+// One row per installation: { sid, start, rows: [[playerId, xp], ...] }, the best players of one season.
+export const TOP_KEY = 'sp_top';
+// One row per season with a very big reward table: that season's rules (see storeRules).
+const RULES_PREFIX = 'sp_rules:';
+export const TOP_SIZE = 25;
 // Per player, per season (the season id is part of the key, so an old season never leaks into a new one).
 // A domain holds a limited number of variables, so a player costs few rows: one XP counter and one
 // claim counter per track per season; everything else is short-lived.
@@ -18,7 +24,7 @@ export const CLAIM_PREFIX = 'sp_claimed:';
 export const DAY_PREFIX = 'sp_day:';
 const LOGIN_PREFIX = 'sp_login:';
 const PVP_PREFIX = 'sp_pvp:';
-// Rewards that could not be paid or given: one row per failed delivery, kept until delivered.
+// Rewards that could not be paid or given: one row per failed delivery, kept until delivered (30 days at most).
 export const PENDING_PREFIX = 'sp_pending:';
 const CLAIM_LOCK_KEY = 'sp_claimlock';
 const TICK_PREFIX = 'sp_tick:';
@@ -36,15 +42,27 @@ const MIN_PVP_GATE_MS = 10000;
 const MAX_MULTIPLIER = 10;
 export const MAX_ADMIN_XP = 1000000;
 export const MAX_CLAIMS_PER_RUN = 10;
-const MAX_PENDING_TRIES = 10;
 const MAX_PENDING_PER_RUN = 10;
+// A run is cut off after 30 s. No new payout starts after this long, so a claimed reward is not cut off
+// before it is paid; what is left waits for the next passclaim.
+export const CLAIM_BUDGET_MS = 15000;
+// Items of a tier that is already claimed are still given until this long; the rest is saved.
+const GIVE_BUDGET_MS = 22000;
+// Ended seasons whose claim window is still open (plus the last one, for the final standings).
+const MAX_ENDED = 6;
+// A reward table bigger than this is kept in its own row instead of inside the season state row.
+const MAX_RULES_CHARS = 20000;
 // Saved rewards do not wait forever: they would fill the domain's variable quota.
 const PENDING_KEEP_MS = 30 * DAY_MS;
-const MAX_RANKING_PAGES = 50;
 export const PAGE_LINES = 5;
 // 7 Days to Die sends every chat line as a log line too (gettakaro/takaro#8099): text a player types must
 // never count as a kill.
 const CHAT_MARK = "Chat (from '";
+// The same server echoes console commands into its log.
+const COMMAND_MARK = "Executing command '";
+// 7 Days to Die's PvP kill line, with or without the server log's timestamp prefix. Anchored at both ends.
+export const DEFAULT_KILL_LOG_PATTERN =
+  "^(?:\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d \\d+\\.\\d+ INF )?GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'$";
 
 // ---- small utils ---------------------------------------------------------------------------
 
@@ -96,6 +114,23 @@ export function wasRefused(err) {
 
 export function errText(err) {
   return err?.response?.data?.meta?.error?.message ?? err?.message ?? String(err);
+}
+
+/** True for a log line that is a chat line or a console command echo: text a player can choose. */
+export function playerText(msg) {
+  const text = String(msg ?? '');
+  return text.includes(CHAT_MARK) || text.includes(COMMAND_MARK);
+}
+
+/** True when this game server is a 7 Days to Die server. */
+export async function is7d2d(ctx) {
+  try {
+    const server = (await takaro.gameserver.gameServerControllerGetOne(ctx.gameServerId)).data.data;
+    return server.type === 'SEVENDAYSTODIE' || server.game === '7d2d' || String(server.connectorName ?? '').includes('7d2d');
+  } catch (err) {
+    console.error(`season-pass: could not read the game server: ${errText(err)}`);
+    return false;
+  }
 }
 
 /** True when an event carries text a player typed in chat (see CHAT_MARK). */
@@ -171,6 +206,56 @@ export function hasReward(reward) {
 
 export function tierOf(cfg, xp) {
   return Math.min(cfg.tierCount, Math.max(0, Math.floor((Number(xp) || 0) / cfg.xpPerTier)));
+}
+
+// ---- season rules --------------------------------------------------------------------------
+
+const packItems = (items) => items.map((it) => [it.item, it.amount, it.quality]);
+const unpackItems = (list) => cleanItems((Array.isArray(list) ? list : []).map((it) => ({ item: it?.[0], amount: it?.[1], quality: it?.[2] })));
+
+/** What a season pays, as a small JSON value: copied into the season when it starts. */
+function packRules(cfg) {
+  const rules = {
+    x: cfg.xpPerTier,
+    n: cfg.tierCount,
+    f: cfg.freeCurrency,
+    p: cfg.premiumCurrency,
+    c: [...cfg.custom].map(([tier, row]) => [tier, row.f.currency, packItems(row.f.items), row.p.currency, packItems(row.p.items)]),
+  };
+  return rules;
+}
+
+const rulesCache = new WeakMap();
+
+/**
+ * The tiers and rewards of one season: the copy taken when the season started, so a later change of
+ * the settings never changes what an old season pays. A season without a copy follows the live settings.
+ */
+export function rulesOf(ctx, season) {
+  const raw = season?.rules;
+  if (!raw || typeof raw !== 'object') return ctx.cfg;
+  let rules = rulesCache.get(raw);
+  if (!rules) {
+    const tierCount = int(raw.n, ctx.cfg.tierCount, 1, 100);
+    const custom = new Map();
+    for (const row of Array.isArray(raw.c) ? raw.c : []) {
+      const tier = Math.floor(Number(row?.[0]));
+      if (!Number.isInteger(tier) || tier < 1 || tier > tierCount || custom.has(tier)) continue;
+      custom.set(tier, {
+        f: { currency: int(row[1], 0, 0, 1e9), items: unpackItems(row[2]) },
+        p: { currency: int(row[3], 0, 0, 1e9), items: unpackItems(row[4]) },
+      });
+    }
+    rules = {
+      xpPerTier: int(raw.x, ctx.cfg.xpPerTier, 1, 1e9),
+      tierCount,
+      freeCurrency: int(raw.f, 0, 0, 1e9),
+      premiumCurrency: int(raw.p, 0, 0, 1e9),
+      custom,
+    };
+    rulesCache.set(raw, rules);
+  }
+  return rules;
 }
 
 // ---- context -------------------------------------------------------------------------------
@@ -358,34 +443,65 @@ async function playerRows(ctx, playerId) {
  * dayXp: Map 'seasonId:day' -> xp, pending: [rows] }.
  */
 export async function playerSnapshot(ctx, playerId) {
-  const snap = { xp: new Map(), claimed: new Map(), dayXp: new Map(), pending: [] };
+  const snap = { xp: new Map(), claimed: new Map(), dayXp: new Map(), pending: [], stuck: [] };
   for (const row of await playerRows(ctx, playerId)) {
     const key = String(row.key);
     if (key.startsWith(XP_PREFIX)) snap.xp.set(key.slice(XP_PREFIX.length), Math.max(0, rowInt(row)));
     else if (key.startsWith(CLAIM_PREFIX)) snap.claimed.set(key.slice(CLAIM_PREFIX.length), Math.max(0, rowInt(row)));
     else if (key.startsWith(DAY_PREFIX)) snap.dayXp.set(key.slice(DAY_PREFIX.length), Math.max(0, rowInt(row)));
-    else if (key.startsWith(PENDING_PREFIX)) snap.pending.push(row);
+    // A row left "paying" by a cut-off run is for an admin, not a reward the player can still claim.
+    else if (key.startsWith(PENDING_PREFIX)) (String(row.value).includes('"state":"paying"') ? snap.stuck : snap.pending).push(row);
   }
   return snap;
 }
 
 // ---- season state --------------------------------------------------------------------------
 
-function cleanSeason(s) {
+function cleanSeason(ctx, s) {
   if (!s || typeof s !== 'object') return null;
   if (typeof s.id !== 'string' || !s.id) return null;
   if (!Number.isFinite(Number(s.startMs)) || !Number.isFinite(Number(s.endMs))) return null;
-  const season = { id: s.id, n: int(s.n, 1, 1, 1e9), name: oneLine(s.name) || 'Season', startMs: Number(s.startMs), endMs: Number(s.endMs) };
+  const season = {
+    id: s.id,
+    n: int(s.n, 1, 1, 1e9),
+    name: oneLine(s.name) || 'Season',
+    startMs: Number(s.startMs),
+    endMs: Number(s.endMs),
+    graceDays: int(s.graceDays, ctx.cfg.claimGraceDays, 0, 30),
+  };
+  if (s.rules && typeof s.rules === 'object') season.rules = s.rules;
+  if (s.rulesRow === true) season.rulesRow = true;
   if (Number.isFinite(Number(s.endedMs))) season.endedMs = Number(s.endedMs);
   return season;
 }
 
-/** { row, state }: state = { current, previous, stopped, count }. A missing or broken row means "no season yet". */
+function parseTop(row) {
+  const top = { row, sid: '', start: 0, rows: [] };
+  if (!row) return top;
+  try {
+    const value = JSON.parse(row.value) || {};
+    top.sid = typeof value.sid === 'string' ? value.sid : '';
+    top.start = Number(value.start) || 0;
+    for (const r of Array.isArray(value.rows) ? value.rows : []) {
+      const xp = Math.floor(Number(r?.[1]));
+      if (typeof r?.[0] === 'string' && Number.isFinite(xp) && xp > 0) top.rows.push([r[0], xp]);
+    }
+  } catch (err) {
+    console.error(`season-pass: the leaderboard row is not readable, starting it again: ${errText(err)}`);
+  }
+  return top;
+}
+
+/**
+ * { row, state }: state = { current, ended, previous, stopped, count }. A missing or broken row means
+ * "no season yet". The same search also reads the leaderboard row (kept on ctx.top).
+ */
 export async function loadState(ctx) {
   const res = await takaro.variable.variableControllerSearch({
-    filters: { key: [SEASON_KEY], gameServerId: [ctx.gameServerId], moduleId: [ctx.moduleId] },
+    filters: { key: [SEASON_KEY, TOP_KEY], gameServerId: [ctx.gameServerId], moduleId: [ctx.moduleId] },
   });
-  const row = res.data.data.find((r) => !r.playerId) ?? null;
+  const row = res.data.data.find((r) => r.key === SEASON_KEY && !r.playerId) ?? null;
+  ctx.top = parseTop(res.data.data.find((r) => r.key === TOP_KEY && !r.playerId) ?? null);
   let value = {};
   if (row) {
     try {
@@ -394,11 +510,32 @@ export async function loadState(ctx) {
       console.error(`season-pass: the season row is not readable, treating it as "no season": ${errText(err)}`);
     }
   }
+  const list = Array.isArray(value.ended) ? value.ended : [value.previous];
+  let ended = list.map((s) => cleanSeason(ctx, s)).filter((s) => s && Number.isFinite(s.endedMs));
+  const current = cleanSeason(ctx, value.current);
+  const big = [...ended, current].filter((s) => s?.rulesRow);
+  if (big.length > 0) {
+    const rows = (
+      await takaro.variable.variableControllerSearch({
+        filters: { key: big.map((s) => `${RULES_PREFIX}${s.id}`), gameServerId: [ctx.gameServerId], moduleId: [ctx.moduleId] },
+      })
+    ).data.data;
+    for (const s of big) {
+      try {
+        s.rules = JSON.parse(rows.find((r) => r.key === `${RULES_PREFIX}${s.id}`).value);
+      } catch (err) {
+        console.error(`season-pass: the reward table of ${s.name} (${RULES_PREFIX}${s.id}) is missing or not readable: ${errText(err)}`);
+      }
+    }
+    // Without its own rules an ended season pays nothing: today's settings must never price old XP.
+    ended = ended.filter((s) => !s.rulesRow || s.rules);
+  }
   return {
     row,
     state: {
-      current: cleanSeason(value.current),
-      previous: cleanSeason(value.previous),
+      current,
+      ended,
+      previous: ended[ended.length - 1] ?? null,
       stopped: value.stopped === true,
       count: int(value.count, 0, 0, 1e9),
       token: typeof value.token === 'string' ? value.token : '',
@@ -413,7 +550,9 @@ export async function loadState(ctx) {
  */
 async function writeState(ctx, loaded, state) {
   const token = `${ctx.nowMs}-${Math.random().toString(36).slice(2)}`;
-  const value = JSON.stringify({ ...state, token });
+  const current = state.current ? await storeRules(ctx, state.current) : null;
+  const ended = state.ended.map((s) => (s.rulesRow ? { ...s, rules: undefined } : s));
+  const value = JSON.stringify({ current, ended, stopped: state.stopped, count: state.count, token });
   try {
     if (loaded.row) {
       await takaro.variable.variableControllerUpdate(loaded.row.id, { value, version: loaded.row.version });
@@ -430,15 +569,66 @@ async function writeState(ctx, loaded, state) {
   }
 }
 
+/**
+ * The season as it is stored. A very big reward table goes into its own row (keyed by season id, same
+ * expiry as the season's other rows) so the state row stays small; the season then only points at it.
+ */
+async function storeRules(ctx, season) {
+  if (season.rulesRow) return { ...season, rules: undefined };
+  if (!season.rules || JSON.stringify(season.rules).length <= MAX_RULES_CHARS) return season;
+  try {
+    await takaro.variable.variableControllerCreate({
+      key: `${RULES_PREFIX}${season.id}`,
+      value: JSON.stringify(season.rules),
+      gameServerId: ctx.gameServerId,
+      moduleId: ctx.moduleId,
+      expiresAt: new Date(seasonExpiry(season)).toISOString(),
+    });
+  } catch (err) {
+    // 409 = this row is already there (an earlier try of the same write).
+    if (httpStatus(err) !== 409) throw err;
+  }
+  return { ...season, rules: undefined, rulesRow: true };
+}
+
 function newSeason(ctx, n, days) {
   const length = int(days, ctx.cfg.seasonLengthDays, 1, 365);
-  return {
+  const season = {
     id: `${n}-${ctx.nowMs.toString(36)}`,
     n,
     name: ctx.cfg.seasonName.replace(/\{n\}/g, String(n)),
     startMs: ctx.nowMs,
     endMs: ctx.nowMs + length * DAY_MS,
+    // Fixed for the whole season: the row expiry and the claim window both follow this number.
+    graceDays: ctx.cfg.claimGraceDays,
   };
+  season.rules = packRules(ctx.cfg);
+  return season;
+}
+
+/** When the rewards of an ended season can no longer be claimed. Never later than its rows live. */
+export function claimUntil(season) {
+  return Math.min(season.endedMs, season.endMs) + season.graceDays * DAY_MS;
+}
+
+/** Ended seasons whose rewards can still be claimed, oldest first. */
+export function graceSeasons(ctx, state) {
+  return state.ended.filter((s) => ctx.nowMs < claimUntil(s));
+}
+
+/**
+ * The ended seasons worth keeping: every one inside its claim window, and always the newest (for the
+ * final standings). Ending a season early, or seasons shorter than the claim window, so never cuts off
+ * an older season's claim window.
+ */
+function keepEnded(ctx, ended) {
+  let list = ended.filter((s, i) => i === ended.length - 1 || ctx.nowMs < claimUntil(s));
+  if (list.length > MAX_ENDED) {
+    const dropped = list.slice(0, list.length - MAX_ENDED);
+    console.error(`season-pass: more than ${MAX_ENDED} ended seasons are inside their claim window, closing the oldest: ${dropped.map((s) => s.name).join(', ')}`);
+    list = list.slice(-MAX_ENDED);
+  }
+  return list;
 }
 
 /** Starts a season. Returns the season, or null when another writer changed the state first. */
@@ -446,7 +636,7 @@ export async function startSeason(ctx, loaded, days) {
   const season = newSeason(ctx, loaded.state.count + 1, days);
   const won = await writeState(ctx, loaded, {
     current: season,
-    previous: loaded.state.previous,
+    ended: keepEnded(ctx, loaded.state.ended),
     stopped: false,
     count: season.n,
   });
@@ -454,35 +644,29 @@ export async function startSeason(ctx, loaded, days) {
 }
 
 /**
- * Ends the running season in ONE write: the season moves to `previous` and, with `restart`, the next one
- * starts in the same write. Nothing is deleted: season rows are keyed by season id and expire by themselves.
- * Returns { ended, next } or null when another writer changed the state first.
+ * Ends the running season in ONE write: the season joins the ended list and, with `restart`, the next
+ * one starts in the same write. Nothing is deleted: season rows are keyed by season id and expire by
+ * themselves. Returns { ended, next } or null when another writer changed the state first.
  */
 export async function endSeason(ctx, loaded, { restart, stopped }) {
   const ended = { ...loaded.state.current, endedMs: ctx.nowMs };
   const next = restart ? newSeason(ctx, loaded.state.count + 1) : null;
   const won = await writeState(ctx, loaded, {
     current: next,
-    previous: ended,
+    ended: keepEnded(ctx, [...loaded.state.ended, ended]),
     stopped: Boolean(stopped),
     count: next ? next.n : loaded.state.count,
   });
   return won ? { ended, next } : null;
 }
 
-/** The season whose rewards can still be claimed after it ended, or null. */
-export function graceSeason(ctx, state) {
-  const p = state.previous;
-  if (!p || !Number.isFinite(p.endedMs)) return null;
-  return ctx.nowMs < p.endedMs + ctx.cfg.claimGraceDays * DAY_MS ? p : null;
-}
-
 /**
  * Season rows expire by themselves once the claim window is over: ending a season deletes nothing.
- * (A season ended early by hand keeps its rows until the planned end has passed, which is harmless.)
+ * Every row of a season gets this same moment, whenever it is created, and the claim window
+ * (claimUntil) always closes before it.
  */
-function seasonExpiry(ctx, season) {
-  return season.endMs + (ctx.cfg.claimGraceDays + 2) * DAY_MS;
+function seasonExpiry(season) {
+  return season.endMs + (season.graceDays + 2) * DAY_MS;
 }
 
 /** Rows that only matter for one XP day expire an hour after that day. */
@@ -496,26 +680,23 @@ export async function announceStart(ctx, season) {
   const days = Math.max(1, Math.round((season.endMs - season.startMs) / DAY_MS));
   await broadcast(
     ctx,
-    `${season.name} has started! Play to earn XP and climb ${ctx.cfg.tierCount} reward tiers in ${days} day${days === 1 ? '' : 's'}. Type ${t.prefix}pass`,
+    `${season.name} has started! Play to earn XP and climb ${rulesOf(ctx, season).tierCount} reward tiers in ${days} day${days === 1 ? '' : 's'}. Type ${t.prefix}pass`,
   );
 }
 
-export async function announceEnd(ctx, season) {
+/** `standings` = ranking() of the season, read BEFORE the season was ended (the next season reuses the board). */
+export async function announceEnd(ctx, season, standings) {
   const t = await texts(ctx);
-  let top = [];
-  try {
-    top = (await ranking(ctx, season)).slice(0, 3);
-  } catch (err) {
-    console.error(`season-pass: could not read the final standings of ${season.name}: ${errText(err)}`);
-  }
+  const top = (standings ?? []).slice(0, 3);
   if (top.length === 0) {
     await broadcast(ctx, `${season.name} is over!`);
   } else {
     const names = await playerNames(top.map((r) => r.playerId));
-    const list = top.map((r, i) => `${i + 1}. ${names.get(r.playerId) || 'Unknown'} (tier ${tierOf(ctx.cfg, r.xp)})`).join(', ');
+    const rules = rulesOf(ctx, season);
+    const list = top.map((r, i) => `${i + 1}. ${names.get(r.playerId) || 'Unknown'} (tier ${tierOf(rules, r.xp)})`).join(', ');
     await broadcast(ctx, `${season.name} is over! Top players: ${list}`);
   }
-  const days = ctx.cfg.claimGraceDays;
+  const days = season.graceDays;
   if (days > 0) {
     await broadcast(ctx, `Unclaimed rewards of ${season.name} can be claimed with ${t.prefix}passclaim for ${days} more day${days === 1 ? '' : 's'}.`);
   }
@@ -561,7 +742,7 @@ export async function grantXp(ctx, season, playerId, base, opts = {}) {
   let xp = null;
   if (granted > 0) {
     try {
-      xp = (await increment(ctx, `${XP_PREFIX}${season.id}`, granted, playerId, seasonExpiry(ctx, season))).value;
+      xp = (await increment(ctx, `${XP_PREFIX}${season.id}`, granted, playerId, seasonExpiry(season))).value;
     } catch (err) {
       if (capped && cap > 0 && wasRefused(err)) {
         // Nothing was added: give today's allowance back.
@@ -573,22 +754,24 @@ export async function grantXp(ctx, season, playerId, base, opts = {}) {
     }
   }
 
+  const rules = rulesOf(ctx, season);
   const result = { granted, xp, tierBefore: 0, tierAfter: 0 };
   if (xp !== null) {
-    result.tierBefore = tierOf(ctx.cfg, xp - granted);
-    result.tierAfter = tierOf(ctx.cfg, xp);
+    result.tierBefore = tierOf(rules, xp - granted);
+    result.tierAfter = tierOf(rules, xp);
+    await touchBoard(ctx, season, playerId, xp);
   }
   if (result.tierAfter > result.tierBefore || capReached) {
     if (!pog) pog = await getPog(ctx, playerId).catch(() => null);
     const t = await texts(ctx);
     if (result.tierAfter > result.tierBefore) {
       await pmTo(ctx, pog?.gameId, `You reached tier ${result.tierAfter} of ${season.name}! Type ${t.prefix}passclaim to get your reward.`);
-      const last = result.tierAfter === ctx.cfg.tierCount;
+      const last = result.tierAfter === rules.tierCount;
       if (ctx.cfg.tierUpBroadcast === 'all' || (ctx.cfg.tierUpBroadcast === 'lastTier' && last)) {
         const name = await playerName(playerId);
         await broadcast(
           ctx,
-          last ? `${name} completed all ${ctx.cfg.tierCount} tiers of ${season.name}!` : `${name} reached tier ${result.tierAfter} of ${season.name}!`,
+          last ? `${name} completed all ${rules.tierCount} tiers of ${season.name}!` : `${name} reached tier ${result.tierAfter} of ${season.name}!`,
         );
       }
     }
@@ -610,11 +793,15 @@ export async function adminXp(ctx, season, playerId, amount) {
   const snap = await playerSnapshot(ctx, playerId);
   const take = Math.min(-amount, snap.xp.get(season.id) ?? 0);
   if (take <= 0) return { change: 0, xp: snap.xp.get(season.id) ?? 0 };
-  const after = (await increment(ctx, key, -take, playerId, seasonExpiry(ctx, season))).value;
-  if (after >= 0) return { change: -take, xp: after };
+  const after = (await increment(ctx, key, -take, playerId, seasonExpiry(season))).value;
+  if (after >= 0) {
+    await touchBoard(ctx, season, playerId, after);
+    return { change: -take, xp: after };
+  }
   // Another removal ran at the same moment: put back what went below 0.
-  const fixed = (await increment(ctx, key, -after, playerId)).value;
-  return { change: -(take + after), xp: Math.max(0, fixed) };
+  const fixed = Math.max(0, (await increment(ctx, key, -after, playerId)).value);
+  await touchBoard(ctx, season, playerId, fixed);
+  return { change: -(take + after), xp: fixed };
 }
 
 /** XP for the first time a player is seen on an XP day (join hook or hourly cron check): once per day. */
@@ -676,22 +863,88 @@ export async function takeTick(ctx) {
 
 // ---- leaderboard ---------------------------------------------------------------------------
 
-/** [{ playerId, xp }] of one season, best first. One XP row per player keeps this cheap. */
-export async function ranking(ctx, season) {
-  const rows = [];
-  for (let page = 0; page < MAX_RANKING_PAGES; page++) {
-    const res = await takaro.variable.variableControllerSearch({
-      filters: { key: [`${XP_PREFIX}${season.id}`], gameServerId: [ctx.gameServerId], moduleId: [ctx.moduleId] },
-      limit: PAGE_SIZE,
-      page,
-    });
-    rows.push(...res.data.data);
-    if (res.data.data.length < PAGE_SIZE) break;
-    if (page === MAX_RANKING_PAGES - 1) console.log(`season-pass: leaderboard cut off at ${rows.length} players`);
+/** True when this XP total has to be written to the board. A board that is a little behind is fine. */
+function boardNeeds(top, season, rules, playerId, xp) {
+  if (top.sid !== season.id) return xp > 0 && season.startMs >= top.start;
+  const mine = top.rows.find((r) => r[0] === playerId);
+  if (mine) {
+    if (xp <= 0 || xp < mine[1]) return true;
+    return xp - mine[1] >= Math.max(1, Math.floor(rules.xpPerTier / 10)) || tierOf(rules, xp) !== tierOf(rules, mine[1]);
   }
-  return rows
-    .filter((row) => row.playerId && rowInt(row) > 0)
-    .map((row) => ({ playerId: row.playerId, xp: rowInt(row) }))
+  if (xp <= 0) return false;
+  return top.rows.length < TOP_SIZE || xp > top.rows[top.rows.length - 1][1];
+}
+
+async function loadTop(ctx) {
+  const res = await takaro.variable.variableControllerSearch({
+    filters: { key: [TOP_KEY], gameServerId: [ctx.gameServerId], moduleId: [ctx.moduleId] },
+  });
+  return parseTop(res.data.data.find((r) => !r.playerId) ?? null);
+}
+
+async function writeBoard(ctx, season, playerId, xp) {
+  const rules = rulesOf(ctx, season);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!ctx.top) ctx.top = await loadTop(ctx);
+    const top = ctx.top;
+    if (!boardNeeds(top, season, rules, playerId, xp)) return;
+    const rows = (top.sid === season.id ? top.rows : []).filter((r) => r[0] !== playerId);
+    if (xp > 0) rows.push([playerId, xp]);
+    rows.sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1));
+    rows.length = Math.min(rows.length, TOP_SIZE);
+    const value = JSON.stringify({ sid: season.id, start: season.startMs, rows });
+    try {
+      const res = top.row
+        ? await takaro.variable.variableControllerUpdate(top.row.id, { value, version: top.row.version })
+        : await takaro.variable.variableControllerCreate({ key: TOP_KEY, value, gameServerId: ctx.gameServerId, moduleId: ctx.moduleId });
+      const row = res?.data?.data ?? { ...top.row, version: (top.row?.version ?? 0) + 1 };
+      ctx.top = { row, sid: season.id, start: season.startMs, rows };
+      return;
+    } catch (err) {
+      if (httpStatus(err) !== 409) throw err;
+      // Another run wrote the board first: read it again and try once more.
+      ctx.top = null;
+    }
+  }
+}
+
+/**
+ * Keeps the small leaderboard row up to date. The XP itself is already stored (atomic counter): this
+ * only mirrors it, so a failure here is logged and never loses XP. Writes of one run go one by one.
+ */
+function touchBoard(ctx, season, playerId, xp) {
+  ctx.boardChain = (ctx.boardChain ?? Promise.resolve())
+    .then(() => writeBoard(ctx, season, playerId, xp))
+    .catch((err) => console.log(`season-pass: leaderboard not updated for ${playerId}: ${errText(err)}`));
+  return ctx.boardChain;
+}
+
+/**
+ * [{ playerId, xp }] of one season, best first: the board's players (at most TOP_SIZE) with their exact
+ * XP. Two searches at most, however many players the season has. Empty when the board belongs to
+ * another season.
+ */
+export async function ranking(ctx, season) {
+  const top = ctx.top ?? (ctx.top = await loadTop(ctx));
+  if (top.sid !== season.id || top.rows.length === 0) return [];
+  const xp = new Map(top.rows);
+  try {
+    const res = await takaro.variable.variableControllerSearch({
+      filters: {
+        key: [`${XP_PREFIX}${season.id}`],
+        playerId: top.rows.map((r) => r[0]),
+        gameServerId: [ctx.gameServerId],
+        moduleId: [ctx.moduleId],
+      },
+      limit: PAGE_SIZE,
+    });
+    for (const row of res.data.data) if (row.playerId && xp.has(row.playerId)) xp.set(row.playerId, Math.max(0, rowInt(row)));
+  } catch (err) {
+    console.log(`season-pass: showing the stored leaderboard, the exact XP could not be read: ${errText(err)}`);
+  }
+  return [...xp]
+    .filter(([, value]) => value > 0)
+    .map(([playerId, value]) => ({ playerId, xp: value }))
     .sort((x, y) => y.xp - x.xp || (x.playerId < y.playerId ? -1 : 1));
 }
 
@@ -740,6 +993,12 @@ export function openRewards(cfg, season, snap, premium) {
 async function giveItems(ctx, playerId, items) {
   const out = { given: [], refused: [], unclear: 0 };
   for (const it of items) {
+    // Slow gives must not run into the 30 s cut-off: what is left is saved, not dropped.
+    if (Date.now() - ctx.nowMs > GIVE_BUDGET_MS) {
+      out.refused.push(it);
+      console.error(`season-pass: no time left to give ${it.amount}x ${it.item} to ${playerId}, saved for a retry`);
+      continue;
+    }
     try {
       await takaro.gameserver.gameServerControllerGiveItem(ctx.gameServerId, playerId, {
         name: it.item,
@@ -783,13 +1042,13 @@ async function payCurrency(ctx, playerId, amount, why) {
 
 /**
  * Saves a reward part that was surely NOT delivered ({ currency } or { items }) for a retry with
- * passclaim. Returns false when it could not be saved.
+ * passclaim. It waits at most PENDING_KEEP_MS. Returns false when it could not be saved.
  */
-async function savePending(ctx, playerId, part, tries, why) {
+async function savePending(ctx, playerId, part, why) {
   try {
     await takaro.variable.variableControllerCreate({
       key: `${PENDING_PREFIX}${ctx.nowMs}-${Math.random().toString(36).slice(2, 10)}`,
-      value: JSON.stringify({ ...part, tries, why }),
+      value: JSON.stringify({ ...part, tries: 0, why }),
       gameServerId: ctx.gameServerId,
       moduleId: ctx.moduleId,
       playerId,
@@ -802,155 +1061,208 @@ async function savePending(ctx, playerId, part, tries, why) {
   }
 }
 
-/** Pays currency, or saves it when the economy is off or Takaro refused. Never throws. */
-async function payOrSave(ctx, playerId, amount, tries, why, economy, out) {
-  const paid = economy ? await payCurrency(ctx, playerId, amount, why) : 'refused';
-  if (paid === 'paid') out.currency += amount;
-  else if (paid === 'unclear') out.unclear++;
-  else if (tries >= MAX_PENDING_TRIES) {
-    console.error(`season-pass: UNPAID ${amount} (${why}) for ${playerId} after ${tries} tries`);
-    out.lost++;
-  } else if (await savePending(ctx, playerId, { currency: amount }, tries, why)) {
-    if (economy) out.saved++;
-    else out.economyOff++;
-  } else out.lost++;
-}
-
-/** Gives items; what Takaro clearly refused is saved for a retry. Never throws. */
-async function giveOrSave(ctx, playerId, items, tries, why, out) {
-  if (items.length === 0) return;
-  const res = await giveItems(ctx, playerId, items);
-  out.given.push(...res.given);
-  out.unclear += res.unclear;
-  if (res.refused.length === 0) return;
-  if (tries >= MAX_PENDING_TRIES) {
-    console.error(`season-pass: UNPAID items (${why}) for ${playerId} after ${tries} tries: ${JSON.stringify(res.refused)}`);
-    out.lost++;
-  } else if (await savePending(ctx, playerId, { items: res.refused }, tries, why)) out.saved++;
-  else out.lost++;
+/** True once no new payout should start in this run (see CLAIM_BUDGET_MS). */
+function outOfTime(ctx) {
+  return Date.now() - ctx.nowMs > CLAIM_BUDGET_MS;
 }
 
 /**
- * Retries saved rewards. Deleting the row is the gate: only one delete can succeed, so two commands at
- * the same moment never deliver the same row twice. Saved currency waits while the economy is off.
+ * Retries saved rewards. The gate is a compare-and-swap that marks the row "paying": only one command
+ * can win it, so a row is never delivered twice. The row is deleted only AFTER it was delivered, and a
+ * part Takaro refused goes back into the same row (same expiry, any number of retries). A run that is
+ * cut off in between leaves the row marked "paying": it is then reported, never paid a second time and
+ * never lost without a trace. Saved currency waits while the economy is off.
  */
 async function deliverPending(ctx, pog, rows, economy, out) {
   let handled = 0;
   for (const row of rows) {
-    if (handled >= MAX_PENDING_PER_RUN) {
-      out.left++;
-      continue;
-    }
     let saved = null;
     try {
       saved = JSON.parse(row.value);
     } catch {
-      console.error(`season-pass: UNPAID unreadable saved reward ${row.key} for ${pog.playerId}: ${row.value}`);
+      saved = null;
     }
-    const currency = int(saved?.currency, 0, 0, 1e9);
+    if (!saved || typeof saved !== 'object') {
+      console.error(`season-pass: UNPAID unreadable saved reward ${row.key} for ${pog.playerId}: ${row.value}`);
+      out.lost++;
+      continue;
+    }
+    if (saved.state === 'paying') {
+      console.error(`season-pass: UNPAID? saved reward ${row.key} of ${pog.playerId} (${row.value}) was being delivered when a run stopped: check by hand, then delete the variable`);
+      out.unclear++;
+      continue;
+    }
+    const currency = int(saved.currency, 0, 0, 1e9);
     if (currency > 0 && !economy) {
       out.economyOff++;
       continue;
     }
+    if (handled >= MAX_PENDING_PER_RUN || outOfTime(ctx)) {
+      out.left++;
+      continue;
+    }
+    // An update without expiresAt would clear it: the row keeps the expiry it was saved with.
+    const keep = row.expiresAt ? { expiresAt: row.expiresAt } : {};
+    let marked;
     try {
-      await takaro.variable.variableControllerDelete(row.id);
+      marked = await takaro.variable.variableControllerUpdate(row.id, {
+        value: JSON.stringify({ ...saved, state: 'paying', at: ctx.nowMs }),
+        version: row.version,
+        ...keep,
+      });
     } catch (err) {
-      if (wasRefused(err)) {
+      if ([404, 409].includes(httpStatus(err))) {
         console.log(`season-pass: saved reward ${row.key} already taken: ${errText(err)}`);
+      } else if (wasRefused(err)) {
+        console.error(`season-pass: saved reward ${row.key} of ${pog.playerId} could not be taken, it stays saved: ${errText(err)}`);
+        out.retry++;
       } else {
-        console.error(`season-pass: UNPAID? saved reward ${row.key} of ${pog.playerId} (${row.value}): the delete gave no clear answer, not delivered, check by hand: ${errText(err)}`);
+        console.error(`season-pass: UNPAID? saved reward ${row.key} of ${pog.playerId} (${row.value}): no clear answer, not delivered now, check by hand: ${errText(err)}`);
         out.unclear++;
       }
       continue;
     }
     handled++;
-    if (!saved) {
-      out.lost++;
-      continue;
-    }
-    const tries = int(saved.tries, 0, 0, 1000) + 1;
     const why = String(saved.why ?? 'a saved reward');
-    if (currency > 0) await payOrSave(ctx, pog.playerId, currency, tries, why, economy, out);
-    await giveOrSave(ctx, pog.playerId, cleanItems(saved.items), tries, why, out);
-  }
-}
-
-/**
- * Claims the next tier of one track. The atomic counter is the gate and it is taken BEFORE anything is
- * paid: every caller gets its own number back, so a tier can never be paid twice. A claimed tier is
- * never handed back; what could surely not be delivered is saved for a retry instead.
- * Returns 'won' | 'empty' (tier without a reward) | 'stop'.
- */
-async function claimNext(ctx, season, pog, track, reached, economy, out) {
-  const key = `${CLAIM_PREFIX}${season.id}:${track}`;
-  let tier;
-  try {
-    tier = (await increment(ctx, key, 1, pog.playerId, seasonExpiry(ctx, season))).value;
-  } catch (err) {
-    if (wasRefused(err)) {
-      console.log(`season-pass: claim counter ${key} of ${pog.playerId} refused, nothing paid: ${errText(err)}`);
-      out.retry++;
+    console.log(`season-pass: delivering saved reward ${row.key} (${why}) to ${pog.playerId}`);
+    let rest = null;
+    if (currency > 0) {
+      const paid = await payCurrency(ctx, pog.playerId, currency, why);
+      if (paid === 'paid') out.currency += currency;
+      else if (paid === 'unclear') out.unclear++;
+      else rest = { currency };
     } else {
-      console.error(`season-pass: UNPAID? claim counter ${key} of ${pog.playerId} gave no clear answer, nothing paid, check by hand: ${errText(err)}`);
-      out.unclear++;
+      const res = await giveItems(ctx, pog.playerId, cleanItems(saved.items));
+      out.given.push(...res.given);
+      out.unclear += res.unclear;
+      if (res.refused.length > 0) rest = { items: res.refused };
     }
-    return 'stop';
+    try {
+      if (rest) {
+        await takaro.variable.variableControllerUpdate(row.id, {
+          value: JSON.stringify({ ...rest, tries: int(saved.tries, 0, 0, 1e6) + 1, why }),
+          version: marked?.data?.data?.version ?? row.version + 1,
+          ...keep,
+        });
+        out.saved++;
+      } else {
+        await takaro.variable.variableControllerDelete(row.id);
+      }
+    } catch (err) {
+      // The row stays marked "paying": the next passclaim reports it instead of paying again.
+      console.error(`season-pass: saved reward ${row.key} of ${pog.playerId} could not be ${rest ? `put back (UNPAID ${JSON.stringify(rest)})` : 'removed (it WAS delivered)'}: ${errText(err)}`);
+      if (rest) out.unclear++;
+    }
   }
-  if (tier > reached) {
-    // Only possible when another claim of this player ran at the same moment: give the number back.
-    await increment(ctx, key, -1, pog.playerId).catch((err) =>
-      console.error(`season-pass: UNPAID? could not give back tier ${tier} (${key}) of ${pog.playerId}, that tier will not pay: ${errText(err)}`),
-    );
-    return 'stop';
-  }
-  const reward = rewardFor(ctx.cfg, tier, track);
-  if (!hasReward(reward)) return 'empty';
-  const why = `${season.name} tier ${tier} ${track === 'p' ? 'premium' : 'free'}`;
-  if (reward.currency > 0) await payOrSave(ctx, pog.playerId, reward.currency, 0, why, economy, out);
-  await giveOrSave(ctx, pog.playerId, reward.items, 0, why, out);
-  out.claimed.push(tier);
-  console.log(`season-pass: ${pog.playerId} claimed ${why}`);
-  return 'won';
+}
+
+/** How many tiers from `from` to `to` have a reward on this track. */
+function countRewards(rules, track, from, to) {
+  let n = 0;
+  for (let tier = from; tier <= to; tier++) if (hasReward(rewardFor(rules, tier, track))) n++;
+  return n;
 }
 
 /**
- * Claims every reward the player reached and did not claim yet (running season, plus the last ended
- * season while its claim window is open), at most MAX_CLAIMS_PER_RUN per command.
+ * Claims the open tiers of one track of one season, in order. The atomic counter is the gate and it is
+ * taken BEFORE anything is paid, straight to the next tier that has a reward (tiers without one cost
+ * no call). The counter must land exactly on that tier: then no other claim touched it and the tier is
+ * ours alone. A claimed tier is never handed back; what could surely not be delivered is saved for a
+ * retry. Nothing new starts once the time budget or the per-command limit is used up, and a tier that
+ * pays currency is not claimed while the economy is off.
+ */
+async function claimTrack(ctx, season, rules, pog, track, reached, claimedBefore, economy, budget, out) {
+  const key = `${CLAIM_PREFIX}${season.id}:${track}`;
+  let claimed = claimedBefore;
+  for (;;) {
+    let tier = claimed + 1;
+    while (tier <= reached && !hasReward(rewardFor(rules, tier, track))) tier++;
+    if (tier > reached) return;
+    const reward = rewardFor(rules, tier, track);
+    if (reward.currency > 0 && !economy) {
+      out.economyOff += countRewards(rules, track, tier, reached);
+      return;
+    }
+    if (budget.left <= 0 || outOfTime(ctx)) {
+      out.left += countRewards(rules, track, tier, reached);
+      return;
+    }
+    const step = tier - claimed;
+    let value;
+    try {
+      value = (await increment(ctx, key, step, pog.playerId, seasonExpiry(season))).value;
+    } catch (err) {
+      if (wasRefused(err)) {
+        console.log(`season-pass: claim counter ${key} of ${pog.playerId} refused, nothing paid: ${errText(err)}`);
+        out.retry++;
+      } else {
+        console.error(`season-pass: UNPAID? claim counter ${key} of ${pog.playerId} gave no clear answer, nothing paid, check by hand: ${errText(err)}`);
+        out.unclear++;
+      }
+      return;
+    }
+    if (value !== tier) {
+      // Only possible when another claim of this player ran at the same moment: undo our own step.
+      await increment(ctx, key, -step, pog.playerId).catch((err) =>
+        console.error(`season-pass: UNPAID? could not give back ${step} tier(s) on ${key} of ${pog.playerId} (counter at ${value}), they will not pay: ${errText(err)}`),
+      );
+      out.retry++;
+      return;
+    }
+    claimed = tier;
+    budget.left--;
+    const why = `${season.name} tier ${tier} ${track === 'p' ? 'premium' : 'free'}`;
+    // Logged before paying: a "paying" line without its "claimed" line is a run that was cut off.
+    console.log(`season-pass: paying ${why} to ${pog.playerId}`);
+    if (reward.currency > 0) {
+      const paid = await payCurrency(ctx, pog.playerId, reward.currency, why);
+      if (paid === 'paid') out.currency += reward.currency;
+      else if (paid === 'unclear') out.unclear++;
+      else if (await savePending(ctx, pog.playerId, { currency: reward.currency }, why)) out.saved++;
+      else out.lost++;
+    }
+    if (reward.items.length > 0) {
+      const res = await giveItems(ctx, pog.playerId, reward.items);
+      out.given.push(...res.given);
+      out.unclear += res.unclear;
+      if (res.refused.length > 0) {
+        if (await savePending(ctx, pog.playerId, { items: res.refused }, why)) out.saved++;
+        else out.lost++;
+      }
+    }
+    out.claimed.push(tier);
+    console.log(`season-pass: ${pog.playerId} claimed ${why}`);
+  }
+}
+
+/**
+ * Claims every reward the player reached and did not claim yet: ended seasons whose claim window is
+ * open (oldest first), then the running season. At most MAX_CLAIMS_PER_RUN per command.
  */
 export async function claimAll(ctx, state, pog) {
   const out = { claimed: [], currency: 0, given: [], saved: 0, lost: 0, unclear: 0, retry: 0, economyOff: 0, left: 0, locked: 0, seasons: 0 };
   const snap = await playerSnapshot(ctx, pog.playerId);
   const economy = await economyOn(ctx);
-  await deliverPending(ctx, pog, snap.pending, economy, out);
+  await deliverPending(ctx, pog, [...snap.stuck, ...snap.pending], economy, out);
 
-  const seasons = [graceSeason(ctx, state), state.current].filter(Boolean);
+  const seasons = [...graceSeasons(ctx, state), state.current].filter(Boolean);
   out.seasons = seasons.length;
   const premium = hasPremium(pog);
-  let budget = MAX_CLAIMS_PER_RUN;
+  const budget = { left: MAX_CLAIMS_PER_RUN };
   for (const season of seasons) {
-    const { reached, locked } = openRewards(ctx.cfg, season, snap, premium);
+    const rules = rulesOf(ctx, season);
+    const { reached, locked } = openRewards(rules, season, snap, premium);
     out.locked += locked;
     for (const track of premium ? ['f', 'p'] : ['f']) {
-      let claimed = snap.claimed.get(`${season.id}:${track}`) ?? 0;
-      while (claimed < reached && budget > 0) {
-        const status = await claimNext(ctx, season, pog, track, reached, economy, out);
-        if (status === 'stop') break;
-        claimed++;
-        if (status === 'won') budget--;
-      }
-      if (budget <= 0) {
-        for (let tier = claimed + 1; tier <= reached; tier++) {
-          if (hasReward(rewardFor(ctx.cfg, tier, track))) out.left++;
-        }
-      }
+      await claimTrack(ctx, season, rules, pog, track, reached, snap.claimed.get(`${season.id}:${track}`) ?? 0, economy, budget, out);
     }
   }
   return out;
 }
 
 /**
- * One claim command per player at a time. The claim counters alone already stop double payouts; the
- * lock keeps two commands from stepping on each other's counters at all. Returns null when another
+ * One claim command per player at a time. The lock outlives a run (a run is cut off after 30 s), so
+ * claims of one player never overlap; the claim counter is the second guard, for two commands at once. Returns null when another
  * claim of this player is still running.
  */
 export async function withClaimLock(ctx, playerId, work) {

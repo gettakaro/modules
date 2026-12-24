@@ -2,7 +2,9 @@ import { data, TakaroUserError } from '@takaro/helpers';
 import {
   createContext,
   loadState,
-  graceSeason,
+  graceSeasons,
+  claimUntil,
+  rulesOf,
   playerSnapshot,
   openRewards,
   hasPremium,
@@ -12,7 +14,6 @@ import {
   fmt,
   formatDuration,
   dayKey,
-  DAY_MS,
 } from './sp-helpers.js';
 
 async function main() {
@@ -23,34 +24,37 @@ async function main() {
   const { state } = await loadState(ctx);
   const snap = await playerSnapshot(ctx, pog.playerId);
   const premium = hasPremium(pog);
-  const grace = graceSeason(ctx, state);
+  const grace = graceSeasons(ctx, state);
   const season = state.current;
 
   let open = snap.pending.length;
   let locked = 0;
-  for (const s of [grace, season].filter(Boolean)) {
-    const res = openRewards(ctx.cfg, s, snap, premium);
+  for (const s of [...grace, season].filter(Boolean)) {
+    const res = openRewards(rulesOf(ctx, s), s, snap, premium);
     open += res.open;
     locked += res.locked;
   }
 
   if (!season) {
     await pmTo(ctx, pog.gameId, 'No season is running right now. Season XP is not counted until the next season starts.');
-    if (grace && open > 0) {
-      const left = formatDuration(grace.endedMs + ctx.cfg.claimGraceDays * DAY_MS - ctx.nowMs);
-      await pmTo(ctx, pog.gameId, `You have ${open} unclaimed reward${open === 1 ? '' : 's'} from ${grace.name}. Type ${t.prefix}passclaim (${left} left).`);
+    if (grace.length > 0 && open > 0) {
+      // The window that closes first.
+      const left = formatDuration(Math.min(...grace.map(claimUntil)) - ctx.nowMs);
+      const from = grace.length === 1 ? grace[0].name : 'earlier seasons';
+      await pmTo(ctx, pog.gameId, `You have ${open} unclaimed reward${open === 1 ? '' : 's'} from ${from}. Type ${t.prefix}passclaim (${left} left).`);
     }
     return;
   }
 
   const cfg = ctx.cfg;
+  const rules = rulesOf(ctx, season);
   const xp = snap.xp.get(season.id) ?? 0;
-  const { reached } = openRewards(cfg, season, snap, premium);
-  const next = reached >= cfg.tierCount ? 'Top tier reached.' : `${fmt((reached + 1) * cfg.xpPerTier - xp)} XP to tier ${reached + 1}.`;
+  const { reached } = openRewards(rules, season, snap, premium);
+  const next = reached >= rules.tierCount ? 'Top tier reached.' : `${fmt((reached + 1) * rules.xpPerTier - xp)} XP to tier ${reached + 1}.`;
   await pmTo(
     ctx,
     pog.gameId,
-    `${season.name}: tier ${reached}/${cfg.tierCount}, ${fmt(xp)} XP. ${next} Ends in ${formatDuration(season.endMs - ctx.nowMs)}.`,
+    `${season.name}: tier ${reached}/${rules.tierCount}, ${fmt(xp)} XP. ${next} Ends in ${formatDuration(season.endMs - ctx.nowMs)}.`,
   );
 
   const today = cfg.dailyXpCap > 0 ? `Today: ${fmt(Math.min(cfg.dailyXpCap, snap.dayXp.get(`${season.id}:${dayKey(ctx)}`) ?? 0))}/${fmt(cfg.dailyXpCap)} XP. ` : '';

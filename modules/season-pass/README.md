@@ -14,8 +14,14 @@ It works on a fresh install with currency rewards only. Everything game specific
   by hand; the season then stays off until `seasonstart`.
 - **No season running**: no XP is counted and players are told so.
 - **After the end**: rewards a player reached can still be claimed for `Claim window after a season` days (default 7).
-- Progress is stored per season. Ending a season deletes nothing: the old rows expire by themselves when the claim
-  window is over.
+  Up to 6 ended seasons can be inside their claim window at once (short seasons, or a season ended by hand):
+  `passclaim` pays all of them, oldest first.
+- **A season keeps its own rules**: XP per tier, the number of tiers, the reward table and the claim window are
+  copied into the season when it starts. Changing those settings applies from the **next** season, so an ended
+  season never pays by new numbers and its claim window never moves. (A very big reward table is kept in its own
+  `sp_rules:<season>` row.)
+- Progress is stored per season. Ending a season deletes nothing: the old rows expire by themselves two days after
+  the claim window is over.
 
 ## Season XP
 
@@ -48,7 +54,7 @@ It works on a fresh install with currency rewards only. Everything game specific
 | `pass` | players | Tier, XP, XP to the next tier, time left, today's XP, rewards to claim |
 | `passclaim` | players | Claims every reward reached and not claimed yet (10 per command). Retries items that failed before |
 | `passrewards [page]` | players | Free and premium reward of every tier, 5 per page |
-| `passtop [page]` | players | Season leaderboard, 5 per page, plus your own rank |
+| `passtop [page]` | players | The top 25 of the season, 5 per page, plus your own tier and XP |
 | `seasonstart [days]` | admins | Starts a season. Refused while one is running |
 | `seasonend` | admins | Ends the season now and announces the top players |
 | `passxp <player> <amount>` | admins | Gives season XP; a negative amount removes XP (never below 0) |
@@ -64,33 +70,41 @@ It works on a fresh install with currency rewards only. Everything game specific
 
 ## Rewards are paid at most once
 
-- Tiers are claimed in order. Each player has one atomic claim counter per season and track; `passclaim` takes the
-  next number **before** anything is paid, and every caller gets its own number. A tier can never be paid twice,
-  also when the command is sent twice quickly.
-- One `passclaim` per player runs at a time (a short lock). Even without the lock the counter alone prevents a
-  double payout.
+- Tiers are claimed in order. Each player has one atomic claim counter per season and track; `passclaim` moves it
+  to the next tier that has a reward **before** anything is paid, and only pays when the counter landed exactly
+  there. A tier can never be paid twice, also when the command is sent twice quickly.
+- One `passclaim` per player runs at a time: the lock lasts longer than a command can run. The counter is the
+  second guard when two commands still meet.
+- A command stops after 30 seconds, so `passclaim` starts no new payout after 15 seconds (and pays at most 10
+  rewards per command). What is left is not claimed yet: the player is told to type the command again.
 - A claimed tier is never handed back. Currency or items Takaro clearly refused are **saved** and delivered with the
-  next `passclaim` (up to 10 tries, 10 saved rewards per command). A saved reward waits at most 30 days.
-- No clear answer (a timeout): the reward stays claimed and is logged as `UNCLEAR`, because paying again could pay
-  twice. The player is told to ask an admin.
-- Economy switched off: currency rewards are saved and paid once the economy is on again (within those 30 days).
-- Do not change the claim window (days) while a season runs or is in its claim window: counters made before and
-  after the change would expire at different times.
+  next `passclaim` (10 saved rewards per command), however often that takes. A saved reward waits at most 30 days.
+- A saved reward is marked before it is delivered and removed after. If a run stops in between, the mark stays:
+  the reward is not delivered a second time, the player is told to ask an admin and the log names the variable.
+- No clear answer (a timeout): the reward stays claimed and is logged, because paying again could pay twice. The
+  player is told to ask an admin.
+- Economy switched off: a tier that pays currency is **not claimed**. That track waits at this tier (the player is
+  told why) and continues once the economy is on again. Nothing is saved, nothing expires.
 - XP and the daily limit are atomic counters: a kill and the playtime cron at the same moment lose nothing.
-- Admin log lines to search for: `UNPAID` (a reward that could not be delivered or saved) and `UNCLEAR`.
+- Admin log lines to search for: `UNPAID` (a reward that could not be delivered or saved), `UNPAID?` (check by hand)
+  and `UNCLEAR`.
 
 ## Variables
 
 A domain holds a limited number of variables, so the module keeps few rows per player: one XP counter and one
-claim counter per track per season. The daily-limit, daily-login and PvP-cooldown rows expire within a day or less.
+claim counter per track per season. Per server there are two more rows: the season state and a small leaderboard
+(`sp_top`, the best 25 players), so `passtop` and the end-of-season announcement never read every player's row.
+The leaderboard may be a little behind while XP comes in; the XP itself is never lost. The daily-limit, daily-login and PvP-cooldown rows expire within a day or less.
 
 ## Games
 
 - **All games**: playtime, daily login, currency rewards, commands.
 - **Mob kills** need a game that sends `entity-killed` events.
 - **PvP kills**: from the `player-death` event when the game reports the attacker. 7 Days to Die only writes PvP
-  kills to the server log; `killLogPattern` reads that line (anchored, chat lines are skipped, both players must be
-  online and their names unique).
+  kills to the server log; `PvP kill log pattern` reads that line (both players must be online and their names
+  unique). The default pattern is 7 Days to Die's line (`GMSG: Player 'A' killed by 'B'`, alone or after the log's
+  timestamp) and **only runs on 7 Days to Die servers**. On another game set your own pattern, anchored with `^`
+  and `$`; the log line must contain `killed by`. Chat lines and command echoes never count, with any pattern.
 - **Items** need a game that can give items. When it cannot, the items stay saved and the player gets a clear message.
 - 7 Days to Die also reports chat lines as log lines (gettakaro/takaro#8099). This module ignores log lines and
   events that carry chat text, and the daily limit bounds what any fake event could earn.

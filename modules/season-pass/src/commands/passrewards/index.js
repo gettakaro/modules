@@ -1,13 +1,14 @@
 import { data, TakaroUserError } from '@takaro/helpers';
-import { createContext, loadState, playerSnapshot, rewardFor, describeReward, tierOf, canUse, texts, pmTo, fmt, PAGE_LINES } from './sp-helpers.js';
+import { createContext, loadState, playerSnapshot, rulesOf, rewardFor, describeReward, tierOf, canUse, texts, pmTo, fmt, PAGE_LINES } from './sp-helpers.js';
 
 async function main() {
   const { pog, arguments: args } = data;
   const ctx = createContext(data);
   if (!canUse(ctx, pog)) throw new TakaroUserError('You do not have permission to use the season pass.');
-  const cfg = ctx.cfg;
   const t = await texts(ctx);
   const { state } = await loadState(ctx);
+  // The running season's own rewards; between seasons, what the next season would pay.
+  const cfg = state.current ? rulesOf(ctx, state.current) : ctx.cfg;
   const pages = Math.ceil(cfg.tierCount / PAGE_LINES);
 
   let page = Math.floor(Number(args?.page) || 0);
