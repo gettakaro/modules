@@ -1,5 +1,5 @@
 import { data, TakaroUserError } from '@takaro/helpers';
-import { createContext, loadState, startSeason, announceStart, canManage, texts, pmTo, formatDuration } from './sp-helpers.js';
+import { createContext, loadState, startSeason, announceStart, closedEarlyNote, canManage, texts, pmTo, formatDuration } from './sp-helpers.js';
 
 async function main() {
   const { pog, arguments: args } = data;
@@ -21,6 +21,7 @@ async function main() {
   if (!season) throw new TakaroUserError('Someone else just changed the season. Check with ' + t.prefix + 'pass');
   await announceStart(ctx, season);
   await pmTo(ctx, pog.gameId, `${season.name} started. It ends in ${formatDuration(season.endMs - ctx.nowMs)}.`);
+  if (closedEarlyNote(ctx)) await pmTo(ctx, pog.gameId, closedEarlyNote(ctx));
 }
 
 await main();

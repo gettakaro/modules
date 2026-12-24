@@ -26,6 +26,9 @@ const LOGIN_PREFIX = 'sp_login:';
 const PVP_PREFIX = 'sp_pvp:';
 // Rewards that could not be paid or given: one row per failed delivery, kept until delivered (30 days at most).
 export const PENDING_PREFIX = 'sp_pending:';
+// Currency of claimed tiers that waits for the economy to be switched on: ONE counter row per player,
+// season and track (key sp_owed:<seasonId>:<track>) that adds up, never one row per tier.
+export const OWED_PREFIX = 'sp_owed:';
 const CLAIM_LOCK_KEY = 'sp_claimlock';
 const TICK_PREFIX = 'sp_tick:';
 const LASTTICK_KEY = 'sp_lasttick';
@@ -443,11 +446,12 @@ async function playerRows(ctx, playerId) {
  * dayXp: Map 'seasonId:day' -> xp, pending: [rows] }.
  */
 export async function playerSnapshot(ctx, playerId) {
-  const snap = { xp: new Map(), claimed: new Map(), dayXp: new Map(), pending: [], stuck: [] };
+  const snap = { xp: new Map(), claimed: new Map(), dayXp: new Map(), pending: [], stuck: [], owed: [] };
   for (const row of await playerRows(ctx, playerId)) {
     const key = String(row.key);
     if (key.startsWith(XP_PREFIX)) snap.xp.set(key.slice(XP_PREFIX.length), Math.max(0, rowInt(row)));
     else if (key.startsWith(CLAIM_PREFIX)) snap.claimed.set(key.slice(CLAIM_PREFIX.length), Math.max(0, rowInt(row)));
+    else if (key.startsWith(OWED_PREFIX)) rowInt(row) > 0 && snap.owed.push(row);
     else if (key.startsWith(DAY_PREFIX)) snap.dayXp.set(key.slice(DAY_PREFIX.length), Math.max(0, rowInt(row)));
     // A row left "paying" by a cut-off run is for an admin, not a reward the player can still claim.
     else if (key.startsWith(PENDING_PREFIX)) (String(row.value).includes('"state":"paying"') ? snap.stuck : snap.pending).push(row);
@@ -599,8 +603,9 @@ function newSeason(ctx, n, days) {
     name: ctx.cfg.seasonName.replace(/\{n\}/g, String(n)),
     startMs: ctx.nowMs,
     endMs: ctx.nowMs + length * DAY_MS,
-    // Fixed for the whole season: the row expiry and the claim window both follow this number.
-    graceDays: ctx.cfg.claimGraceDays,
+    // Fixed for the whole season: the row expiry and the claim window both follow this number. At most
+    // 5 season lengths, so seasons that follow each other never have more than MAX_ENDED windows open.
+    graceDays: Math.min(ctx.cfg.claimGraceDays, (MAX_ENDED - 1) * length),
   };
   season.rules = packRules(ctx.cfg);
   return season;
@@ -624,11 +629,20 @@ export function graceSeasons(ctx, state) {
 function keepEnded(ctx, ended) {
   let list = ended.filter((s, i) => i === ended.length - 1 || ctx.nowMs < claimUntil(s));
   if (list.length > MAX_ENDED) {
+    // Only reachable with seasons ended by hand or of mixed lengths: the admin command says so.
     const dropped = list.slice(0, list.length - MAX_ENDED);
-    console.error(`season-pass: more than ${MAX_ENDED} ended seasons are inside their claim window, closing the oldest: ${dropped.map((s) => s.name).join(', ')}`);
+    ctx.closedEarly = dropped.map((s) => s.name);
+    console.error(`season-pass: more than ${MAX_ENDED} ended seasons are inside their claim window, closing the oldest early: ${ctx.closedEarly.join(', ')}`);
     list = list.slice(-MAX_ENDED);
   }
   return list;
+}
+
+/** The line an admin gets when a season change closed an older claim window early ('' when none). */
+export function closedEarlyNote(ctx) {
+  const names = ctx.closedEarly ?? [];
+  if (names.length === 0) return '';
+  return `Note: the claim window of ${names.join(', ')} was closed early. Only ${MAX_ENDED} ended seasons can be open for claims at once.`;
 }
 
 /** Starts a season. Returns the season, or null when another writer changed the state first. */
@@ -1156,6 +1170,76 @@ async function deliverPending(ctx, pog, rows, economy, out) {
   }
 }
 
+/**
+ * Economy off: adds the currency of a claimed tier to the player's owed row of this season and track.
+ * The row is an atomic counter that adds up and lives as long as the season's other rows (2 days past
+ * its claim window).
+ */
+async function oweCurrency(ctx, season, playerId, track, amount, why, out) {
+  try {
+    const res = await increment(ctx, `${OWED_PREFIX}${season.id}:${track}`, amount, playerId, seasonExpiry(season));
+    out.owed += amount;
+    out.owedUntil = Math.min(out.owedUntil, Date.parse(res.row.expiresAt) || seasonExpiry(season));
+    console.log(`season-pass: economy off, ${amount} of ${why} saved for ${playerId}`);
+  } catch (err) {
+    if (!wasRefused(err)) {
+      console.error(`season-pass: UNPAID? ${amount} of ${why} for ${playerId}: saving it gave no clear answer, check by hand: ${errText(err)}`);
+      out.unclear++;
+    } else if (await savePending(ctx, playerId, { currency: amount }, why)) out.saved++;
+    else out.lost++;
+  }
+}
+
+/**
+ * Pays owed currency once the economy is on. The whole amount is taken off the counter first (atomic,
+ * so two commands cannot both take it) and put back when Takaro clearly refused the payment.
+ */
+async function payOwed(ctx, pog, rows, economy, out) {
+  for (const row of rows) {
+    const amount = rowInt(row);
+    const expiry = Date.parse(row.expiresAt) || ctx.nowMs + PENDING_KEEP_MS;
+    if (!economy) {
+      out.owed += amount;
+      out.owedUntil = Math.min(out.owedUntil, expiry);
+      continue;
+    }
+    if (outOfTime(ctx)) {
+      out.left++;
+      continue;
+    }
+    let left;
+    try {
+      left = (await increment(ctx, row.key, -amount, pog.playerId, expiry)).value;
+    } catch (err) {
+      if (wasRefused(err)) out.retry++;
+      else {
+        console.error(`season-pass: UNPAID? ${amount} of ${row.key} for ${pog.playerId}: taking it gave no clear answer, not paid, check by hand: ${errText(err)}`);
+        out.unclear++;
+      }
+      continue;
+    }
+    const putBack = (why) =>
+      increment(ctx, row.key, amount, pog.playerId, expiry).catch((err) => {
+        console.error(`season-pass: UNPAID ${amount} of ${row.key} for ${pog.playerId} (${why}): could not put it back: ${errText(err)}`);
+        out.lost++;
+      });
+    if (left < 0) {
+      // Another command took it at the same moment.
+      await putBack('taken twice');
+      out.retry++;
+      continue;
+    }
+    console.log(`season-pass: paying ${amount} of ${row.key} to ${pog.playerId}`);
+    const paid = await payCurrency(ctx, pog.playerId, amount, `saved currency ${row.key}`);
+    if (paid === 'paid') out.currency += amount;
+    else if (paid === 'unclear') out.unclear++;
+    else {
+      await putBack('payment refused');
+      out.saved++;
+    }
+  }
+}
+
 /** How many tiers from `from` to `to` have a reward on this track. */
 function countRewards(rules, track, from, to) {
   let n = 0;
@@ -1168,8 +1252,9 @@ function countRewards(rules, track, from, to) {
  * taken BEFORE anything is paid, straight to the next tier that has a reward (tiers without one cost
  * no call). The counter must land exactly on that tier: then no other claim touched it and the tier is
  * ours alone. A claimed tier is never handed back; what could surely not be delivered is saved for a
- * retry. Nothing new starts once the time budget or the per-command limit is used up, and a tier that
- * pays currency is not claimed while the economy is off.
+ * retry. Nothing new starts once the time budget or the per-command limit is used up. While the
+ * economy is off the tier is still claimed and its items given; its currency is added to the player's
+ * owed row (oweCurrency).
  */
 async function claimTrack(ctx, season, rules, pog, track, reached, claimedBefore, economy, budget, out) {
   const key = `${CLAIM_PREFIX}${season.id}:${track}`;
@@ -1179,10 +1264,6 @@ async function claimTrack(ctx, season, rules, pog, track, reached, claimedBefore
     while (tier <= reached && !hasReward(rewardFor(rules, tier, track))) tier++;
     if (tier > reached) return;
     const reward = rewardFor(rules, tier, track);
-    if (reward.currency > 0 && !economy) {
-      out.economyOff += countRewards(rules, track, tier, reached);
-      return;
-    }
     if (budget.left <= 0 || outOfTime(ctx)) {
       out.left += countRewards(rules, track, tier, reached);
       return;
@@ -1214,7 +1295,9 @@ async function claimTrack(ctx, season, rules, pog, track, reached, claimedBefore
     const why = `${season.name} tier ${tier} ${track === 'p' ? 'premium' : 'free'}`;
     // Logged before paying: a "paying" line without its "claimed" line is a run that was cut off.
     console.log(`season-pass: paying ${why} to ${pog.playerId}`);
-    if (reward.currency > 0) {
+    if (reward.currency > 0 && !economy) {
+      await oweCurrency(ctx, season, pog.playerId, track, reward.currency, why, out);
+    } else if (reward.currency > 0) {
       const paid = await payCurrency(ctx, pog.playerId, reward.currency, why);
       if (paid === 'paid') out.currency += reward.currency;
       else if (paid === 'unclear') out.unclear++;
@@ -1240,10 +1323,11 @@ async function claimTrack(ctx, season, rules, pog, track, reached, claimedBefore
  * open (oldest first), then the running season. At most MAX_CLAIMS_PER_RUN per command.
  */
 export async function claimAll(ctx, state, pog) {
-  const out = { claimed: [], currency: 0, given: [], saved: 0, lost: 0, unclear: 0, retry: 0, economyOff: 0, left: 0, locked: 0, seasons: 0 };
+  const out = { claimed: [], currency: 0, given: [], saved: 0, lost: 0, unclear: 0, retry: 0, economyOff: 0, owed: 0, owedUntil: Infinity, left: 0, locked: 0, seasons: 0 };
   const snap = await playerSnapshot(ctx, pog.playerId);
   const economy = await economyOn(ctx);
   await deliverPending(ctx, pog, [...snap.stuck, ...snap.pending], economy, out);
+  await payOwed(ctx, pog, snap.owed, economy, out);
 
   const seasons = [...graceSeasons(ctx, state), state.current].filter(Boolean);
   out.seasons = seasons.length;

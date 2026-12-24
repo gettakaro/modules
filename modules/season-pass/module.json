@@ -37,7 +37,7 @@
         "default": 7,
         "minimum": 0,
         "maximum": 30,
-        "description": "How long players can still claim the rewards they reached after the season ended. 0 = unclaimed rewards are gone when the season ends. Fixed when a season starts: a change applies from the next season."
+        "description": "How long players can still claim the rewards they reached after the season ended. 0 = unclaimed rewards are gone when the season ends. Fixed when a season starts (a change applies from the next season) and never longer than 5 times the season's length."
       },
       "xpPerTier": {
         "title": "XP per tier",

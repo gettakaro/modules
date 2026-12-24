@@ -19,7 +19,7 @@ async function main() {
   if (seasons.length === 0) return;
   const snap = await playerSnapshot(ctx, player.id);
   const premium = hasPremium(pog);
-  let open = snap.pending.length;
+  let open = snap.pending.length + snap.owed.length;
   for (const season of seasons) open += openRewards(rulesOf(ctx, season), season, snap, premium).open;
   if (open > 0) {
     const t = await texts(ctx);

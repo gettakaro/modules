@@ -27,7 +27,7 @@ async function main() {
   const grace = graceSeasons(ctx, state);
   const season = state.current;
 
-  let open = snap.pending.length;
+  let open = snap.pending.length + snap.owed.length;
   let locked = 0;
   for (const s of [...grace, season].filter(Boolean)) {
     const res = openRewards(rulesOf(ctx, s), s, snap, premium);
