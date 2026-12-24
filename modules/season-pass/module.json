@@ -1,0 +1,436 @@
+{
+  "name": "season-pass",
+  "author": "Takaro",
+  "description": "Season pass (battle pass): a time-boxed season in which players earn season XP by playing (playtime, mob kills, PvP kills, first login of the day), climb tiers and claim one reward per tier on a free track (everyone) and a premium track (players with the premium permission, e.g. a VIP role). Rewards are currency and/or items, with sensible currency-only defaults. A daily XP limit and a PvP repeat cooldown stop farming; a permission count multiplies XP. The season ends after a set number of days, announces the top players and can restart by itself; progress is per season and rewards reached can still be claimed for a few days. Players use pass, passclaim, passrewards and passtop; admins use seasonstart, seasonend and passxp. Every reward is paid at most once, even when commands race. Works on every game.",
+  "summary": "Battle-pass style seasons: earn season XP by playing (playtime, kills, PvP, daily login), climb tiers and claim a free reward per tier plus a premium reward with the premium permission (VIP). Currency and item rewards, daily XP limit, XP multiplier permission, leaderboard, automatic season end and restart. pass, passclaim, passrewards, passtop; admins: seasonstart, seasonend, passxp. All games.",
+  "version": "1.0.0",
+  "supportedGames": [
+    "all"
+  ],
+  "config": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "seasonName": {
+        "title": "Season name",
+        "type": "string",
+        "default": "Season {n}",
+        "description": "Shown in all messages. {n} is the season number (1, 2, 3...). Example: 'Winter pass' or 'Season {n}'."
+      },
+      "seasonLengthDays": {
+        "title": "Season length (days)",
+        "type": "integer",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 365,
+        "description": "How long a season runs. Used when a season starts; seasonstart <days> can override it once."
+      },
+      "autoRestart": {
+        "title": "Keep a season running",
+        "type": "boolean",
+        "default": true,
+        "description": "On: the first season starts by itself after install (within 5 minutes) and the next one starts when a season runs out. A season ended by hand with seasonend stays off until seasonstart. Off: seasons only start with seasonstart."
+      },
+      "claimGraceDays": {
+        "title": "Claim window after a season (days)",
+        "type": "integer",
+        "default": 7,
+        "minimum": 0,
+        "maximum": 30,
+        "description": "How long players can still claim the rewards they reached after the season ended. 0 = unclaimed rewards are gone when the season ends. Fixed when a season starts (a change applies from the next season) and never longer than 5 times the season's length."
+      },
+      "xpPerTier": {
+        "title": "XP per tier",
+        "type": "integer",
+        "default": 500,
+        "minimum": 1,
+        "description": "Season XP needed for each tier. Tier 3 needs 3 x this amount. Fixed when a season starts."
+      },
+      "tierCount": {
+        "title": "Number of tiers",
+        "type": "integer",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 100,
+        "description": "How many reward tiers a season has. XP above the last tier still counts for the leaderboard. Fixed when a season starts."
+      },
+      "freeCurrency": {
+        "title": "Free reward per tier (currency)",
+        "type": "integer",
+        "default": 100,
+        "minimum": 0,
+        "description": "Currency every player gets for each tier without its own row below. 0 = none."
+      },
+      "premiumCurrency": {
+        "title": "Premium reward per tier (currency)",
+        "type": "integer",
+        "default": 250,
+        "minimum": 0,
+        "description": "Extra currency for players with the premium pass permission, for each tier without its own row below. 0 = none."
+      },
+      "tiers": {
+        "title": "Custom tier rewards",
+        "type": "array",
+        "description": "Give a tier its own rewards. A row replaces both default rewards of that tier completely. Items: use the item picker; item codes like minecraft:diamond work too. Quality is optional (7 Days to Die: 1-6). A season copies its tiers and rewards when it starts: changes here (also XP per tier and the number of tiers) apply from the next season.",
+        "default": [
+          {
+            "tier": 10,
+            "freeCurrency": 500,
+            "freeItems": [],
+            "premiumCurrency": 1000,
+            "premiumItems": []
+          },
+          {
+            "tier": 20,
+            "freeCurrency": 1000,
+            "freeItems": [],
+            "premiumCurrency": 2500,
+            "premiumItems": []
+          }
+        ],
+        "items": {
+          "type": "object",
+          "title": "Tier",
+          "required": [
+            "tier"
+          ],
+          "properties": {
+            "tier": {
+              "type": "integer",
+              "title": "Tier number",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "freeCurrency": {
+              "type": "integer",
+              "title": "Free: currency",
+              "minimum": 0,
+              "default": 0
+            },
+            "freeItems": {
+              "x-component": "item",
+              "type": "array",
+              "title": "Free: items",
+              "default": [],
+              "description": "Items for every player.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "item": {
+                    "type": "string",
+                    "title": "Item"
+                  },
+                  "amount": {
+                    "type": "number",
+                    "title": "Amount"
+                  },
+                  "quality": {
+                    "type": "string",
+                    "title": "Quality"
+                  }
+                }
+              }
+            },
+            "premiumCurrency": {
+              "type": "integer",
+              "title": "Premium: currency",
+              "minimum": 0,
+              "default": 0
+            },
+            "premiumItems": {
+              "x-component": "item",
+              "type": "array",
+              "title": "Premium: items",
+              "default": [],
+              "description": "Items for players with the premium pass.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "item": {
+                    "type": "string",
+                    "title": "Item"
+                  },
+                  "amount": {
+                    "type": "number",
+                    "title": "Amount"
+                  },
+                  "quality": {
+                    "type": "string",
+                    "title": "Quality"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "playtimeXp": {
+        "title": "XP for playtime",
+        "type": "integer",
+        "default": 10,
+        "minimum": 0,
+        "description": "XP for every playtime block (next setting) a player is online at. 0 = off."
+      },
+      "playtimeMinutes": {
+        "title": "Playtime block (minutes)",
+        "type": "integer",
+        "default": 10,
+        "minimum": 5,
+        "maximum": 1440,
+        "description": "Length of a playtime block on the clock. Every player who is online when a block ends gets the playtime XP. Checked every 5 minutes."
+      },
+      "mobKillXp": {
+        "title": "XP per mob kill",
+        "type": "integer",
+        "default": 2,
+        "minimum": 0,
+        "description": "XP for killing a zombie, animal or other entity (games that report kills). 0 = off."
+      },
+      "killEntityFilter": {
+        "title": "Mob kill filter",
+        "type": "string",
+        "default": "",
+        "description": "Only count kills of entities whose name contains one of these words, comma separated (e.g. zombie,wolf). Empty = every kill counts."
+      },
+      "pvpKillXp": {
+        "title": "XP per PvP kill",
+        "type": "integer",
+        "default": 25,
+        "minimum": 0,
+        "description": "XP for killing another player. Self-kills never count. 0 = off."
+      },
+      "pvpRepeatCooldownMinutes": {
+        "title": "PvP repeat cooldown (minutes)",
+        "type": "integer",
+        "default": 30,
+        "minimum": 0,
+        "maximum": 10080,
+        "description": "A kill on the same victim only gives XP again after this many minutes (stops farming with a friend). 0 = every kill counts."
+      },
+      "killLogPattern": {
+        "title": "PvP kill log pattern",
+        "type": "string",
+        "default": "^(?:\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d \\d+\\.\\d+ INF )?GMSG: Player '(?<victim>.+)' killed by '(?<killer>.+)'$",
+        "description": "For games that only report PvP kills in the server log. A regular expression with the groups victim and killer. The default is 7 Days to Die's kill line and only runs on 7 Days to Die servers; on another game set your own pattern (anchor it with ^ and $). Chat lines and command echoes never count. Empty = off; games that report the attacker in the death event need nothing here."
+      },
+      "dailyLoginXp": {
+        "title": "XP for the first login of the day",
+        "type": "integer",
+        "default": 50,
+        "minimum": 0,
+        "description": "Once per day, when the player joins (or is online in the first check after the daily reset). 0 = off."
+      },
+      "dailyXpCap": {
+        "title": "Daily XP limit per player",
+        "type": "integer",
+        "default": 1000,
+        "minimum": 0,
+        "description": "Most season XP one player can earn per day from playing (after the multiplier). Stops endless farming. 0 = no limit. XP given by an admin is not limited."
+      },
+      "dayResetHourUtc": {
+        "title": "Daily reset hour (UTC)",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 23,
+        "description": "Hour (UTC) at which a new day starts for the daily limit and the daily login XP."
+      },
+      "requirePermission": {
+        "title": "Only players with the 'use' permission",
+        "type": "boolean",
+        "default": false,
+        "description": "Off: every player takes part. On: only players with the permission 'Season pass: take part' earn XP and use the commands."
+      },
+      "tierUpBroadcast": {
+        "title": "Broadcast tier-ups",
+        "type": "string",
+        "enum": [
+          "off",
+          "lastTier",
+          "all"
+        ],
+        "default": "lastTier",
+        "description": "Tell the whole server when a player reaches a tier: never, only the last tier, or every tier. The player always gets a private message."
+      },
+      "remindOnJoin": {
+        "title": "Remind on join",
+        "type": "boolean",
+        "default": true,
+        "description": "Tell players who join that they have rewards to claim."
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "uiSchema": {
+    "tiers": {
+      "items": {
+        "freeItems": {
+          "items": {
+            "item": {
+              "ui:widget": "item"
+            }
+          }
+        },
+        "premiumItems": {
+          "items": {
+            "item": {
+              "ui:widget": "item"
+            }
+          }
+        }
+      }
+    }
+  },
+  "permissions": [
+    {
+      "permission": "SEASON_PASS_USE",
+      "friendlyName": "Season pass: take part",
+      "description": "Earn season XP and use the pass commands. Only needed when the setting 'Only players with the use permission' is on; by default every player takes part.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "SEASON_PASS_PREMIUM",
+      "friendlyName": "Season pass: premium track",
+      "description": "Claim the premium reward of every tier reached, also tiers reached before getting this permission. Give it to a VIP or supporter role.",
+      "canHaveCount": false
+    },
+    {
+      "permission": "SEASON_PASS_XP_MULTIPLIER",
+      "friendlyName": "Season pass: XP multiplier",
+      "description": "Multiplies the season XP a player earns by playing. Count = the multiplier (2 = double XP, at most 10). The daily XP limit still applies.",
+      "canHaveCount": true
+    },
+    {
+      "permission": "SEASON_PASS_MANAGE",
+      "friendlyName": "Season pass: manage",
+      "description": "Start and end seasons (seasonstart, seasonend) and give or remove season XP (passxp).",
+      "canHaveCount": false
+    }
+  ],
+  "commands": {
+    "pass": {
+      "trigger": "pass",
+      "description": "Your season pass: tier, XP, XP to the next tier, time left and rewards to claim",
+      "helpText": "pass: your tier, XP, time left in the season and rewards waiting.",
+      "function": "src/commands/pass/index.js",
+      "arguments": []
+    },
+    "passclaim": {
+      "trigger": "passclaim",
+      "description": "Claim every season pass reward you reached and did not claim yet",
+      "helpText": "passclaim: get all rewards of the tiers you reached (free, plus premium with the premium pass). Also retries items that could not be given before.",
+      "function": "src/commands/passclaim/index.js",
+      "arguments": []
+    },
+    "passrewards": {
+      "trigger": "passrewards",
+      "description": "List the free and premium reward of every tier",
+      "helpText": "passrewards [page]: 5 tiers per page. Without a page: the page with your next tier.",
+      "function": "src/commands/passrewards/index.js",
+      "arguments": [
+        {
+          "name": "page",
+          "type": "number",
+          "helpText": "Page number (default: your next tier)",
+          "position": 0,
+          "defaultValue": "0"
+        }
+      ]
+    },
+    "passtop": {
+      "trigger": "passtop",
+      "description": "Season leaderboard by XP",
+      "helpText": "passtop [page]: the players with the most season XP, 5 per page.",
+      "function": "src/commands/passtop/index.js",
+      "arguments": [
+        {
+          "name": "page",
+          "type": "number",
+          "helpText": "Page number (default 1)",
+          "position": 0,
+          "defaultValue": "1"
+        }
+      ]
+    },
+    "passxp": {
+      "trigger": "passxp",
+      "description": "Admin: give or remove season XP",
+      "helpText": "passxp <player> <amount>: gives season XP. A negative amount removes XP (never below 0). Not limited by the daily limit.",
+      "function": "src/commands/passxp/index.js",
+      "arguments": [
+        {
+          "name": "player",
+          "type": "player",
+          "helpText": "The player",
+          "position": 0,
+          "defaultValue": null
+        },
+        {
+          "name": "amount",
+          "type": "number",
+          "helpText": "XP to give (negative = remove)",
+          "position": 1,
+          "defaultValue": "0"
+        }
+      ]
+    },
+    "seasonstart": {
+      "trigger": "seasonstart",
+      "description": "Admin: start a new season",
+      "helpText": "seasonstart [days]: starts a season. Without days: the configured season length. Refused while a season is running.",
+      "function": "src/commands/seasonstart/index.js",
+      "arguments": [
+        {
+          "name": "days",
+          "type": "number",
+          "helpText": "Season length in days (default: the setting)",
+          "position": 0,
+          "defaultValue": "0"
+        }
+      ]
+    },
+    "seasonend": {
+      "trigger": "seasonend",
+      "description": "Admin: end the running season now",
+      "helpText": "seasonend: ends the season and announces the top players. The next season starts only with seasonstart.",
+      "function": "src/commands/seasonend/index.js",
+      "arguments": []
+    }
+  },
+  "hooks": {
+    "on-entity-killed": {
+      "eventType": "entity-killed",
+      "description": "Season XP for mob kills",
+      "function": "src/hooks/on-entity-killed/index.js"
+    },
+    "on-player-death": {
+      "eventType": "player-death",
+      "description": "Season XP for PvP kills when the game reports the attacker",
+      "function": "src/hooks/on-player-death/index.js"
+    },
+    "on-kill-log": {
+      "eventType": "log",
+      "regex": "killed by",
+      "description": "Season XP for PvP kills that only show in the server log (default: 7 Days to Die's GMSG line)",
+      "function": "src/hooks/on-kill-log/index.js"
+    },
+    "on-join": {
+      "eventType": "player-connected",
+      "description": "Daily login XP and a reminder of rewards to claim",
+      "function": "src/hooks/on-join/index.js"
+    }
+  },
+  "cronJobs": {
+    "tick": {
+      "temporalValue": "*/5 * * * *",
+      "description": "Counts playtime XP, ends a season whose time is up and starts the next one",
+      "function": "src/cronjobs/tick/index.js"
+    }
+  },
+  "functions": {
+    "sp-helpers": {
+      "function": "src/functions/sp-helpers.js"
+    }
+  }
+}
