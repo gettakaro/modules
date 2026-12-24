@@ -4,6 +4,8 @@ import {
   deletePlayerStats,
   getSeasonInfo,
   setSeasonInfo,
+  getPrefix,
+  restOfLine,
 } from './tracker-helpers.js';
 
 async function main() {
@@ -14,18 +16,20 @@ async function main() {
     throw new TakaroUserError('You do not have permission to reset kill stats.');
   }
 
-  const targetName = args.player && args.player.trim();
+  const prefix = await getPrefix(gameServerId);
+  // Takaro hands over only the first word of a text argument: read the whole line, so names with spaces work.
+  const targetName = restOfLine(data.chatMessage, prefix, args.player);
 
   // Require explicit argument: "?" is the sentinel default — show usage if omitted.
   if (!targetName || targetName === '?') {
     throw new TakaroUserError(
-      'Please specify a target. Use "/resetstats all" to reset all stats and start a new season, or "/resetstats <player>" to reset a specific player.',
+      `Please specify a target. Use "${prefix}resetstats all" to reset all stats and start a new season, or "${prefix}resetstats <player>" to reset a specific player.`,
     );
   }
 
   if (targetName === 'all') {
     // Full reset: delete all stats and increment season
-    await deleteAllPlayerStats(gameServerId, moduleId);
+    const notDeleted = await deleteAllPlayerStats(gameServerId, moduleId);
 
     const season = await getSeasonInfo(gameServerId, moduleId);
     const newSeasonNumber = season.number + 1;
@@ -34,9 +38,12 @@ async function main() {
       startedAt: new Date().toISOString(),
     });
 
-    console.log(`resetstats: full reset by ${player.name}, new season=${newSeasonNumber}`);
+    console.log(`resetstats: full reset by ${player.name}, new season=${newSeasonNumber}, notDeleted=${notDeleted}`);
 
     await pog.pm(`Season ${newSeasonNumber} has begun! All kill stats have been reset.`);
+    if (notDeleted > 0) {
+      await pog.pm(`Warning: ${notDeleted} stats ${notDeleted === 1 ? 'record' : 'records'} could not be deleted and still hold old numbers. Run ${prefix}resetstats all again.`);
+    }
 
     try {
       await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {

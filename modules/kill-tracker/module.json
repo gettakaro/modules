@@ -1,8 +1,10 @@
 {
   "name": "kill-tracker",
   "author": "Takaro",
-  "description": "Kill/Death Tracker — tracks player kills, deaths, and points with streaks, leaderboards, and seasonal resets.",
-  "version": "1.0.0",
+  "description": "Kill/Death Tracker: tracks player kills, deaths and points with streaks, leaderboards and seasonal resets. Players earn points for PvP and mob kills, lose points on death, and get a bonus every N kills in a row. `stats` shows your numbers and rank, `top` the leaderboard, `killstreaks` the highest streaks right now, and `resetstats` (admin) resets one player or starts a new season. Optional extras, all off by default: named killstreaks (for example 3 Killing Spree, 5 Rampage, 10 Unstoppable, 15 Godlike) that are announced and can pay bonus points; a shutdown bonus for the player who ends someone else's streak, with a per-victim cooldown against farming; streaks that count PvP kills only; and a Discord kill feed for PvP kills, streak milestones and shutdowns. Points can also be paid out as Takaro currency. PvP kills need a game that reports the attacker in its player-death event; on games that do not, mob kills, deaths and streaks still work. Events that were read from a chat line or a command echo are ignored, and a streak bonus or shutdown is paid once. A death has one killer: when two players are reported as the killer of the same player in the same moment, only the first gets the kill. Starting a new season does not clear running shutdown cooldowns. Needs Takaro 2.7.0 or newer.",
+  "summary": "Kill/Death Tracker: points for PvP and mob kills, death penalty, streak bonuses, `stats`, `top` leaderboard, `killstreaks` and seasonal resets. Optional: named killstreaks (Killing Spree, Rampage, ...), a shutdown bonus for ending someone's streak, PvP-only streaks and a Discord kill feed. Points can be paid as currency.",
+  "version": "1.1.0",
+  "minTakaroVersion": "2.7.0",
   "supportedGames": [
     "all"
   ],
@@ -12,51 +14,60 @@
     "properties": {
       "pvpKillPoints": {
         "type": "number",
+        "title": "PvP kill points",
         "default": 10,
         "minimum": 0,
         "description": "Points awarded for killing another player"
       },
       "mobKillPoints": {
         "type": "number",
+        "title": "Mob kill points",
         "default": 1,
         "minimum": 0,
         "description": "Points awarded for killing a mob or entity"
       },
       "deathPenalty": {
         "type": "number",
+        "title": "Death penalty",
         "default": 5,
         "minimum": 0,
         "description": "Points deducted on death (floored at 0)"
       },
       "streakBonusInterval": {
         "type": "number",
+        "title": "Streak bonus every N kills",
         "default": 5,
         "minimum": 1,
         "description": "Every N kills awards bonus points (see streakBonusPoints)"
       },
       "streakBonusPoints": {
         "type": "number",
+        "title": "Streak bonus points",
         "default": 25,
         "minimum": 0,
         "description": "Bonus points awarded at each streak milestone"
       },
       "streakBroadcast": {
         "type": "boolean",
+        "title": "Announce streaks",
         "default": true,
-        "description": "Broadcast streak milestones to the server"
+        "description": "Tell the whole server when a player reaches a streak bonus or a named killstreak"
       },
       "streakResetOnDeath": {
         "type": "boolean",
+        "title": "Reset streak on death",
         "default": true,
         "description": "Reset current streak on death"
       },
       "awardCurrency": {
         "type": "boolean",
+        "title": "Pay points as currency",
         "default": false,
-        "description": "Also grant Takaro currency equal to points earned"
+        "description": "Also grant Takaro currency (the currencyName setting) equal to the points earned, bonuses included"
       },
       "leaderboardPageSize": {
         "type": "number",
+        "title": "Leaderboard page size",
         "default": 10,
         "minimum": 1,
         "maximum": 25,
@@ -64,8 +75,150 @@
       },
       "killBroadcast": {
         "type": "boolean",
+        "title": "Announce PvP kills",
         "default": false,
         "description": "Broadcast PvP kills to the server (mob kills are not broadcast)"
+      },
+      "streakKillTypes": {
+        "type": "string",
+        "title": "Kills that count for streaks",
+        "enum": [
+          "all",
+          "pvp"
+        ],
+        "default": "all",
+        "description": "all = every kill (PvP and mobs) adds to the streak, as in 1.0.0. pvp = only kills on other players add to the streak; mob kills still give points but no streak, streak bonus or killstreak name."
+      },
+      "namedStreaksEnabled": {
+        "type": "boolean",
+        "title": "Named killstreaks",
+        "default": false,
+        "description": "Announce a named killstreak (see the list below) when a player reaches it. Uses the \"Announce streaks\" switch for the in-game message."
+      },
+      "namedStreaks": {
+        "type": "array",
+        "title": "Killstreak names",
+        "description": "One entry per killstreak: the number of kills in a row, the name that is announced and optional bonus points. Only used when \"Named killstreaks\" is on. Entries without a whole number of kills (1 or more) or without a name are skipped.",
+        "items": {
+          "type": "object",
+          "title": "Killstreak",
+          "properties": {
+            "kills": {
+              "type": "integer",
+              "title": "Kills in a row",
+              "minimum": 1,
+              "default": 3
+            },
+            "name": {
+              "type": "string",
+              "title": "Name",
+              "default": "Killing Spree"
+            },
+            "bonusPoints": {
+              "type": "integer",
+              "title": "Bonus points",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          "required": [
+            "kills",
+            "name"
+          ]
+        },
+        "default": [
+          {
+            "kills": 3,
+            "name": "Killing Spree",
+            "bonusPoints": 0
+          },
+          {
+            "kills": 5,
+            "name": "Rampage",
+            "bonusPoints": 0
+          },
+          {
+            "kills": 10,
+            "name": "Unstoppable",
+            "bonusPoints": 0
+          },
+          {
+            "kills": 15,
+            "name": "Godlike",
+            "bonusPoints": 0
+          }
+        ]
+      },
+      "shutdownEnabled": {
+        "type": "boolean",
+        "title": "Shutdown bonus",
+        "default": false,
+        "description": "Reward the player who kills someone on a streak (\"X ended Y's 7-kill streak\"). Needs \"Reset streak on death\" on and a game that reports who killed whom. Never paid for suicides, mob deaths or unknown attackers. Streaks from mob kills can be shut down too unless \"Kills that count for streaks\" is set to pvp."
+      },
+      "shutdownMinStreak": {
+        "type": "integer",
+        "title": "Shutdown: minimum streak",
+        "default": 5,
+        "minimum": 1,
+        "description": "The victim must have at least this many kills in a row for the kill to count as a shutdown."
+      },
+      "shutdownBonusPoints": {
+        "type": "integer",
+        "title": "Shutdown: flat bonus points",
+        "default": 25,
+        "minimum": 0,
+        "description": "Points the killer gets for a shutdown, whatever the length of the streak."
+      },
+      "shutdownBonusPerKill": {
+        "type": "integer",
+        "title": "Shutdown: bonus points per streak kill",
+        "default": 0,
+        "minimum": 0,
+        "description": "Extra points for each kill of the streak that was ended (a 7-kill streak pays 7 times this), on top of the flat bonus."
+      },
+      "shutdownBonusMax": {
+        "type": "integer",
+        "title": "Shutdown: maximum bonus",
+        "default": 250,
+        "minimum": 0,
+        "description": "The shutdown bonus (flat + per kill) is never higher than this."
+      },
+      "shutdownBroadcast": {
+        "type": "boolean",
+        "title": "Announce shutdowns",
+        "default": true,
+        "description": "Tell the whole server when a streak is ended by another player."
+      },
+      "shutdownCooldownMinutes": {
+        "type": "number",
+        "title": "Shutdown: cooldown per victim (minutes)",
+        "default": 30,
+        "minimum": 0,
+        "description": "After a shutdown, the same killer gets no shutdown bonus on the same victim for this many minutes. Stops two players from feeding each other streaks. 0 = no cooldown."
+      },
+      "discordChannelId": {
+        "type": "string",
+        "title": "Discord kill feed channel ID",
+        "default": "",
+        "description": "ID of the Discord channel for the kill feed. Empty = no Discord messages. The Takaro Discord bot must be in the server and allowed to write in the channel."
+      },
+      "discordPostPvpKills": {
+        "type": "boolean",
+        "title": "Discord: post PvP kills",
+        "default": true,
+        "description": "Post every PvP kill to the Discord channel."
+      },
+      "discordPostStreaks": {
+        "type": "boolean",
+        "title": "Discord: post streak milestones",
+        "default": true,
+        "description": "Post streak bonuses and named killstreaks to the Discord channel."
+      },
+      "discordPostShutdowns": {
+        "type": "boolean",
+        "title": "Discord: post shutdowns",
+        "default": true,
+        "description": "Post ended streaks (shutdowns) to the Discord channel."
       }
     },
     "required": [],
@@ -92,10 +245,17 @@
     }
   ],
   "commands": {
+    "killstreaks": {
+      "trigger": "killstreaks",
+      "description": "View the highest kill streaks right now",
+      "helpText": "Shows the top 5 players who are on a kill streak right now, your own streak and the next named killstreak.",
+      "function": "src/commands/killstreaks/index.js",
+      "arguments": []
+    },
     "leaderboard": {
       "trigger": "top",
       "description": "View the kill points leaderboard",
-      "helpText": "View the top players ranked by points. Use /top [page] to browse pages.",
+      "helpText": "View the top players ranked by points. Add a page number to browse pages, for example: top 2.",
       "function": "src/commands/leaderboard/index.js",
       "arguments": [
         {
@@ -110,7 +270,7 @@
     "resetstats": {
       "trigger": "resetstats",
       "description": "Reset kill stats (admin only)",
-      "helpText": "Admin command. Use /resetstats all to reset ALL stats and start a new season. Use /resetstats <player> to reset only that player's stats.",
+      "helpText": "Admin command. Use resetstats all to reset ALL stats and start a new season, or resetstats <player> to reset only that player's stats.",
       "function": "src/commands/resetstats/index.js",
       "arguments": [
         {
@@ -133,7 +293,7 @@
   "hooks": {
     "on-death": {
       "eventType": "player-death",
-      "description": "Track player deaths, apply death penalty, and attribute PvP kills to the attacker",
+      "description": "Track player deaths, apply death penalty, attribute PvP kills to the attacker and pay the shutdown bonus",
       "function": "src/hooks/on-death/index.js"
     },
     "on-kill": {
