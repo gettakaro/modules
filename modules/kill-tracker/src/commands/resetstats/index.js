@@ -29,7 +29,7 @@ async function main() {
 
   if (targetName === 'all') {
     // Full reset: delete all stats and increment season
-    await deleteAllPlayerStats(gameServerId, moduleId);
+    const notDeleted = await deleteAllPlayerStats(gameServerId, moduleId);
 
     const season = await getSeasonInfo(gameServerId, moduleId);
     const newSeasonNumber = season.number + 1;
@@ -38,9 +38,12 @@ async function main() {
       startedAt: new Date().toISOString(),
     });
 
-    console.log(`resetstats: full reset by ${player.name}, new season=${newSeasonNumber}`);
+    console.log(`resetstats: full reset by ${player.name}, new season=${newSeasonNumber}, notDeleted=${notDeleted}`);
 
     await pog.pm(`Season ${newSeasonNumber} has begun! All kill stats have been reset.`);
+    if (notDeleted > 0) {
+      await pog.pm(`Warning: ${notDeleted} stats ${notDeleted === 1 ? 'record' : 'records'} could not be deleted and still hold old numbers. Run ${prefix}resetstats all again.`);
+    }
 
     try {
       await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {

@@ -1,14 +1,12 @@
 import { data, takaro, checkPermission } from '@takaro/helpers';
 import {
-  getPlayerStats,
-  updatePlayerStats,
+  bookDeath,
   bookKill,
   readConfig,
   isRealEvent,
-  claimDeath,
-  takeStreak,
   shutdownBonus,
   claimShutdownCooldown,
+  releaseShutdownCooldown,
   getCurrencyName,
   broadcast,
   postDiscord,
@@ -33,33 +31,14 @@ async function main() {
   // Process victim (the player who died); if this throws, attacker processing still runs below
   let endedStreak = 0;
   try {
-    const seen = await getPlayerStats(gameServerId, moduleId, player.id);
-    if (!(await claimDeath(gameServerId, moduleId, player.id, eventData, seen))) {
-      console.log(`on-death: this death of ${player.name} was already handled, ignored`);
+    const booked = await bookDeath(gameServerId, moduleId, player.id, config, eventData);
+    if (!booked) {
+      console.log(`on-death: this death of ${player.name} was already counted, ignored`);
       return;
     }
-
-    // The streak is taken off its atomic counter: only this death can end it, whatever else runs now.
-    let taken = null;
-    if (config.streakResetOnDeath) {
-      try {
-        taken = await takeStreak(gameServerId, moduleId, player.id, seen);
-        endedStreak = taken.ended;
-      } catch (err) {
-        console.error(`on-death: streak counter not available for ${player.name}, no shutdown bonus for this death: ${err}`);
-      }
-    }
-
-    const victimStats = await updatePlayerStats(gameServerId, moduleId, player.id, (s) => {
-      s.deaths += 1;
-      s.points = Math.max(0, s.points - config.deathPenalty);
-      if (config.streakResetOnDeath) {
-        s.currentStreak = taken ? taken.remaining : 0;
-        if (taken) s.streakV = 2;
-      }
-      if (eventData && eventData.timestamp) s.lastDeathTs = String(eventData.timestamp);
-    });
-    console.log(`on-death: victim=${player.name}, deaths=${victimStats.deaths}, points=${victimStats.points}, streak=${victimStats.currentStreak}, endedStreak=${endedStreak}`);
+    // Only a streak that was really reset (and saved) counts as ended.
+    endedStreak = booked.endedStreak;
+    console.log(`on-death: victim=${player.name}, deaths=${booked.stats.deaths}, points=${booked.stats.points}, streak=${booked.stats.currentStreak}, endedStreak=${endedStreak}`);
   } catch (err) {
     console.error(`on-death: failed to process victim stats for ${player.name}: ${err} — continuing to attacker processing`);
   }
@@ -102,20 +81,29 @@ async function main() {
   const multiplierPerm = checkPermission(attackerPog, 'KILL_TRACKER_MULTIPLIER');
   const multiplier = (multiplierPerm && multiplierPerm.count > 0) ? multiplierPerm.count : 1;
 
-  // Shutdown: this death ended a streak (taken above), and the killer is not on cooldown for this victim.
+  // Shutdown: this death ended a streak (saved above), and the killer is not on cooldown for this victim.
   let shutdown = false;
   let shutdownPoints = 0;
+  let cooldown = 'none';
   if (config.shutdownEnabled && config.streakResetOnDeath && endedStreak >= config.shutdownMinStreak) {
     try {
-      shutdown = await claimShutdownCooldown(gameServerId, moduleId, attackerPog.playerId, player.id, config);
+      cooldown = await claimShutdownCooldown(gameServerId, moduleId, attackerPog.playerId, player.id, config);
+      shutdown = cooldown !== 'blocked';
     } catch (err) {
       console.error(`on-death: shutdown cooldown gate failed, no shutdown bonus: ${err}`);
     }
     if (shutdown) shutdownPoints = shutdownBonus(config, endedStreak);
   }
 
-  // Stats are saved inside bookKill, BEFORE any broadcast or payout
-  const kill = await bookKill(gameServerId, moduleId, attackerPog.playerId, 'pvp', config, config.pvpKillPoints, multiplier, shutdownPoints);
+  // Stats are saved inside bookKill, BEFORE any broadcast or payout. Not saved = nothing booked, nothing paid.
+  let kill;
+  try {
+    kill = await bookKill(gameServerId, moduleId, attackerPog.playerId, 'pvp', config, config.pvpKillPoints, multiplier, shutdownPoints);
+  } catch (err) {
+    // The bonus was not booked: the killer must not be left with a cooldown for it.
+    if (cooldown === 'free') await releaseShutdownCooldown(gameServerId, moduleId, attackerPog.playerId, player.id);
+    throw err;
+  }
   const { stats: attackerStats, pointsEarned, bonusAwarded, namedStreak, namedBonus } = kill;
 
   console.log(`on-death: attacker=${attackerName}, pvpKills=${attackerStats.pvpKills}, streak=${attackerStats.currentStreak}, pointsEarned=${pointsEarned}, bonus=${bonusAwarded}, namedBonus=${namedBonus}, shutdown=${shutdown ? `${endedStreak} (+${shutdownPoints})` : 'no'}, totalPoints=${attackerStats.points}`);

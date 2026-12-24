@@ -6,15 +6,15 @@ import { createModuleTest, paginated, type ModuleTest } from '@takaro/module-tes
 const MODULE = new URL('../../', import.meta.url);
 const NOW = new Date('2026-12-24T12:00:00.000Z');
 
-type Stats = { kills: number; pvpKills: number; mobKills: number; deaths: number; points: number; currentStreak: number; bestStreak: number; streakV?: number; lastDeathTs?: string };
+type Stats = { kills: number; pvpKills: number; mobKills: number; deaths: number; points: number; currentStreak: number; bestStreak: number; lastDeathTs?: string };
 type Result = { success: boolean; logs: unknown };
 
 const ok = (result: Result) => expect(result.success, JSON.stringify(result.logs)).to.be.true;
 const logsOf = (result: Result) => JSON.stringify(result.logs);
 
 let tick = 0;
-/** A new event timestamp on every call: two calls are two different events. */
-const ts = () => new Date(NOW.getTime() + ++tick * 1000).toISOString();
+/** A new event timestamp on every call, 10 seconds after the last: two calls are two different events. */
+const ts = () => new Date(NOW.getTime() + ++tick * 10_000).toISOString();
 
 function statsRow(t: ModuleTest, playerId: string) {
   return t.variables.all.find((r) => r.key === 'kt_stats' && r.playerId === playerId && r.moduleId === t.moduleId);
@@ -38,18 +38,33 @@ function setRow(t: ModuleTest, key: string, playerId: string, value: string) {
   t.variables.insert({ key, value, gameServerId: t.gameServerId, moduleId: t.moduleId, playerId });
 }
 
-/** A stats record as 1.0.0 wrote it: the streak is only in the record, there is no streak counter. */
-function seedLegacy(t: ModuleTest, playerId: string, stats: Partial<Stats>) {
+/** A stats record as 1.0.0 and 1.1.0 write it. */
+function seedStats(t: ModuleTest, playerId: string, stats: Partial<Stats>) {
   setRow(t, 'kt_stats', playerId, JSON.stringify(stats));
 }
 
-/** A 1.1.0 player: stats record plus the atomic streak counter. */
-function seedStats(t: ModuleTest, playerId: string, stats: Partial<Stats>) {
-  setRow(t, 'kt_stats', playerId, JSON.stringify({ ...stats, streakV: 2 }));
-  setRow(t, 'kt_streak', playerId, String(stats.currentStreak ?? 0));
+/** Another handler saves the stats record of a player: new value, new row version. */
+function otherHandlerSaves(t: ModuleTest, playerId: string, change: (stats: Stats) => Partial<Stats>) {
+  const row = statsRow(t, playerId);
+  if (!row) {
+    seedStats(t, playerId, change({ kills: 0, pvpKills: 0, mobKills: 0, deaths: 0, points: 0, currentStreak: 0, bestStreak: 0 }));
+    return;
+  }
+  const stored = JSON.parse(row.value) as Stats;
+  row.value = JSON.stringify({ ...stored, ...change(stored) });
+  row.version += 1;
 }
 
-const counterOf = (t: ModuleTest, playerId: string) => Number(rowOf(t, 'kt_streak', playerId)?.value ?? 0);
+/** Runs `write` once, right after the next read of a stats record: a handler that works at the same moment. */
+function atTheSameMoment(t: ModuleTest, write: () => void) {
+  let done = false;
+  interleave(t, (keys) => {
+    if (done || !keys.includes('kt_stats')) return;
+    done = true;
+    write();
+  });
+}
+
 const keysOf = (t: ModuleTest, playerId: string) =>
   t.variables.all.filter((r) => r.playerId === playerId).map((r) => r.key).sort();
 
@@ -76,24 +91,21 @@ const discordCalls = (t: ModuleTest) => t.client.stubs.discord.discordController
 const mobKill = (t: ModuleTest, eventData: Record<string, unknown> = {}) =>
   t.runHook('on-kill', { eventData: { entity: 'zombieArlene', weapon: 'Club', timestamp: ts(), ...eventData } });
 
-/** The 3 second death gate of the acting player has passed (the clock of a test is frozen). */
-function deathGatePassed(t: ModuleTest) {
-  const gate = rowOf(t, 'kt_dg', t.player.id);
-  if (gate) t.variables.delete(gate.id, NOW);
-}
+type Killer = { pog: { gameId: string }; player: { name: string } };
+let lastDeath = NOW.getTime();
 
-/** The acting player dies; `killer` is the attacker when given. Each call is a new death, seconds apart. */
-function death(t: ModuleTest, killer?: { pog: { gameId: string }; player: { name: string } }, eventData: Record<string, unknown> = {}) {
-  deathGatePassed(t);
-  return deathNow(t, killer, eventData);
-}
-
-/** Like death(), but at the same moment as the previous death of this player. */
-function deathNow(t: ModuleTest, killer?: { pog: { gameId: string }; player: { name: string } }, eventData: Record<string, unknown> = {}) {
-  const event: Record<string, unknown> = { player: { gameId: t.pog.gameId, name: t.player.name }, timestamp: ts(), ...eventData };
+function deathAt(t: ModuleTest, time: number, killer?: Killer, eventData: Record<string, unknown> = {}) {
+  lastDeath = time;
+  const event: Record<string, unknown> = { player: { gameId: t.pog.gameId, name: t.player.name }, timestamp: new Date(time).toISOString(), ...eventData };
   if (killer) event.attacker = { gameId: killer.pog.gameId, name: killer.player.name };
   return t.runHook('on-death', { eventData: event });
 }
+
+/** The acting player dies; `killer` is the attacker when given. Each call is a new death, 10 seconds after the last event. */
+const death = (t: ModuleTest, killer?: Killer, eventData: Record<string, unknown> = {}) => deathAt(t, Date.parse(ts()), killer, eventData);
+
+/** The previous death of the acting player, reported again by the game half a second later. */
+const deathAgain = (t: ModuleTest, killer?: Killer) => deathAt(t, lastDeath + 500, killer);
 
 const SHUTDOWN = { shutdownEnabled: true, shutdownMinStreak: 5, shutdownBonusPoints: 25, shutdownBonusPerKill: 10, shutdownBonusMax: 80 };
 
@@ -106,7 +118,7 @@ const tests = [
     test: async function () {
       for (let i = 0; i < 5; i++) ok(await mobKill(this));
 
-      expect(statsOf(this, this.player.id)).to.deep.equal({ kills: 5, pvpKills: 0, mobKills: 5, deaths: 0, points: 30, currentStreak: 5, bestStreak: 5, streakV: 2 });
+      expect(statsOf(this, this.player.id)).to.deep.equal({ kills: 5, pvpKills: 0, mobKills: 5, deaths: 0, points: 30, currentStreak: 5, bestStreak: 5 });
       expect(broadcasts(this)).to.deep.equal([`${this.player.name} is on a 5-mob-kill streak! (+25 bonus points)`]);
       expect(this.currency.balanceOf(this.player.id)).to.equal(0);
       expect(discordCalls(this)).to.deep.equal([]);
@@ -140,10 +152,10 @@ const tests = [
     now: NOW,
     userConfig: { deathPenalty: 50 },
     test: async function () {
-      seedLegacy(this, this.player.id, { kills: 4, points: 12 });
+      seedStats(this, this.player.id, { kills: 4, points: 12 });
 
       ok(await mobKill(this));
-      expect(statsOf(this, this.player.id)).to.deep.equal({ kills: 5, pvpKills: 0, mobKills: 1, deaths: 0, points: 13, currentStreak: 1, bestStreak: 1, streakV: 2 });
+      expect(statsOf(this, this.player.id)).to.deep.equal({ kills: 5, pvpKills: 0, mobKills: 1, deaths: 0, points: 13, currentStreak: 1, bestStreak: 1 });
 
       ok(await death(this));
       expect(statsOf(this, this.player.id)).to.include({ deaths: 1, points: 0, currentStreak: 0 });
@@ -153,34 +165,40 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'update from 1.0.0: the streak of an old record carries over to the counter, bonus included, and can be shut down',
+    name: 'update from 1.0.0: the streak of an old record goes on, bonus included, can be shut down, and ends on death',
     module: MODULE,
     now: NOW,
     userConfig: { ...SHUTDOWN, shutdownMinStreak: 5 },
     player: { name: 'Veteran' },
-    otherPlayers: [{ name: 'Killer' }, { name: 'OldTimer' }],
+    otherPlayers: [{ name: 'Killer' }],
     test: async function () {
-      const [killer, oldTimer] = [this.otherPlayers[0]!, this.otherPlayers[1]!];
+      const killer = this.otherPlayers[0]!;
       const old = { kills: 4, pvpKills: 0, mobKills: 4, deaths: 0, points: 4, currentStreak: 4, bestStreak: 9 };
-      seedLegacy(this, this.player.id, old);
+      seedStats(this, this.player.id, old);
       ok(await mobKill(this));
-      expect(statsOf(this, this.player.id)).to.deep.equal({ ...old, kills: 5, mobKills: 5, points: 30, currentStreak: 5, streakV: 2 });
-      expect(counterOf(this, this.player.id)).to.equal(5);
+      expect(statsOf(this, this.player.id)).to.deep.equal({ ...old, kills: 5, mobKills: 5, points: 30, currentStreak: 5 });
       expect(broadcasts(this)).to.deep.equal(['Veteran is on a 5-mob-kill streak! (+25 bonus points)']);
       ok(await mobKill(this));
       expect(statsOf(this, this.player.id)!.currentStreak).to.equal(6);
-
       ok(await death(this, killer));
       expect(statsOf(this, killer.player.id)!.points).to.equal(10 + 80);
-      expect(counterOf(this, this.player.id)).to.equal(0);
 
-      // A player who dies before their first 1.1.0 kill: the streak of the old record is the one that ends.
-      const counter = rowOf(this, 'kt_streak', this.player.id)!;
-      this.variables.delete(counter.id, NOW);
-      seedLegacy(this, this.player.id, { ...old, currentStreak: 7 });
-      ok(await death(this, oldTimer));
-      expect(statsOf(this, oldTimer.player.id)!.points).to.equal(10 + 80);
-      expect(statsOf(this, this.player.id)).to.include({ currentStreak: 0, streakV: 2 });
+      // One grenade: the first kill after the update and the own death. The old streak ends, it does not come back.
+      seedStats(this, this.player.id, old);
+      const blast = ts();
+      ok(await mobKill(this, { timestamp: blast }));
+      ok(await deathAt(this, Date.parse(blast)));
+      expect(statsOf(this, this.player.id)).to.include({ kills: 5, deaths: 1, currentStreak: 0 });
+      ok(await mobKill(this));
+      expect(statsOf(this, this.player.id)!.currentStreak).to.equal(1);
+
+      // Two kills in one blast on an old record: streak 5 and 6, never 1 and 2.
+      seedStats(this, this.player.id, old);
+      ok(await mobKill(this, { timestamp: blast }));
+      ok(await mobKill(this, { timestamp: blast }));
+      expect(statsOf(this, this.player.id)).to.include({ kills: 6, currentStreak: 6, points: 4 + 1 + 25 + 1 });
+      // The only rows are the stats records and the cooldown of the killer: no counters to keep in step.
+      expect(this.variables.all.map((r) => r.key).sort()).to.deep.equal([`kt_sd:${this.player.id}`, 'kt_stats', 'kt_stats']);
     },
   }),
 
@@ -245,6 +263,10 @@ const tests = [
         prisma,
         `2026-12-24T12:00:00 1234.567 INF ${prisma}`,
         'Entity zombieBoe 171 killed by Faker 123',
+        // Other games write their own lines: nothing of 7 Days to Die in them, so they count.
+        'Faker killed Zombie using Diamond Sword',
+        '[12:00:01] [Server thread/INFO]: Faker slew a Creeper',
+        "Chat (from 'the grave'): Faker killed a boar with a spear",
         "[CSMM_Patrons]entityKilled: Chat (from 'x (Steam_76561198000000001) killed zombie Boe with Club",
       ];
       for (const msg of realKills) ok(await mobKill(this, { msg }));
@@ -257,6 +279,8 @@ const tests = [
         '2026-12-24T12:00:00 1234.567 INF [CSMM_Patrons]playerDied: Faker (Steam_76561198000000001) died @ 2815 34 4456',
         'Faker was killed by Kill Z Volume',
         'Faker#12414 died',
+        '[12:00:01] [Server thread/INFO]: Faker was slain by Zombie',
+        "Executing command 'kill' on Faker: Faker died",
       ];
       for (const msg of realDeaths) ok(await death(this, undefined, { msg }));
       expect(statsOf(this, this.player.id)!.deaths).to.equal(realDeaths.length);
@@ -275,13 +299,13 @@ const tests = [
       ok(await mobKill(this, { ...blast, msg: '[PrismaCore]entityKilled: P (Steam_76561198000000001) killed zombie zombieBoe with Pipe Bomb' }));
       expect(statsOf(this, this.player.id)).to.include({ kills: 3, mobKills: 3, points: 3, currentStreak: 3 });
       expect(this.currency.balanceOf(this.player.id)).to.equal(3);
-      // No row per event: one stats record and one streak counter, whatever the number of kills.
-      expect(keysOf(this, this.player.id)).to.deep.equal(['kt_stats', 'kt_streak']);
+      // No row per event: one stats record, whatever the number of kills.
+      expect(keysOf(this, this.player.id)).to.deep.equal(['kt_stats']);
     },
   }),
 
   createModuleTest({
-    name: 'the same death delivered twice is counted and paid once, with one gate row per player',
+    name: 'the same death delivered twice is counted and paid once; deaths further apart always count',
     module: MODULE,
     now: NOW,
     userConfig: { awardCurrency: true, ...SHUTDOWN },
@@ -291,78 +315,147 @@ const tests = [
       const killer = this.otherPlayers[0]!;
       seedStats(this, this.player.id, { kills: 7, pvpKills: 7, mobKills: 0, deaths: 0, points: 70, currentStreak: 7, bestStreak: 7 });
 
-      // Handled twice at the same moment: the 3 second gate of the victim stops the second one.
+      // Reported twice by the game, half a second apart in event time.
       ok(await death(this, killer));
-      const atOnce = await deathNow(this, killer);
-      ok(atOnce);
-      expect(logsOf(atOnce)).to.match(/already handled/);
+      const twice = await deathAgain(this, killer);
+      ok(twice);
+      expect(logsOf(twice)).to.match(/already counted/);
 
-      // Delivered again later (a retry): the timestamp of the last counted death stops it.
-      const event = { timestamp: statsOf(this, this.player.id)!.lastDeathTs };
-      const retry = await death(this, killer, event);
+      // Delivered again later (a retry) with the same event time.
+      const retry = await deathAt(this, Date.parse(statsOf(this, this.player.id)!.lastDeathTs!), killer);
       ok(retry);
-      expect(logsOf(retry)).to.match(/already handled/);
+      expect(logsOf(retry)).to.match(/already counted/);
 
       expect(statsOf(this, this.player.id)).to.include({ deaths: 1, points: 65, currentStreak: 0 });
       expect(statsOf(this, killer.player.id)).to.include({ pvpKills: 1, points: 90 });
       expect(this.currency.balanceOf(killer.player.id)).to.equal(90);
       expect(broadcasts(this)).to.deep.equal(["Killer ended Victim's 7-kill streak (+80 points and 80 test coin)"]);
 
-      // A real second death a few seconds later counts.
-      ok(await death(this, killer));
-      expect(statsOf(this, this.player.id)!.deaths).to.equal(2);
-      expect(keysOf(this, this.player.id)).to.deep.equal(['kt_dg', 'kt_stats', 'kt_streak']);
-      expect(keysOf(this, killer.player.id)).to.deep.equal([`kt_sd:${this.player.id}`, 'kt_stats', 'kt_streak']);
+      // Two real deaths 3 seconds apart, handled at the same moment (the clock of a test stands still): both count.
+      ok(await deathAt(this, lastDeath + 3000, killer));
+      ok(await deathAt(this, lastDeath + 3000, killer));
+      expect(statsOf(this, this.player.id)!.deaths).to.equal(3);
+      expect(statsOf(this, killer.player.id)!.pvpKills).to.equal(3);
+      // A death without a timestamp cannot be compared: it counts.
+      ok(await this.runHook('on-death', { eventData: { player: { gameId: this.pog.gameId } } }));
+      expect(statsOf(this, this.player.id)!.deaths).to.equal(4);
+      // No gate rows: the stats record itself tells a repeat.
+      expect(keysOf(this, this.player.id)).to.deep.equal(['kt_stats']);
+      expect(keysOf(this, killer.player.id)).to.deep.equal([`kt_sd:${this.player.id}`, 'kt_stats']);
     },
   }),
 
   createModuleTest({
-    name: 'two kills that read the same old stats get different streak values: the milestone is paid once',
+    name: 'the same death handled twice at the same moment: the second handler sees the first save and stops',
+    module: MODULE,
+    now: NOW,
+    userConfig: { awardCurrency: true, ...SHUTDOWN },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }],
+    test: async function () {
+      const killer = this.otherPlayers[0]!;
+      seedStats(this, this.player.id, { kills: 7, pvpKills: 7, mobKills: 0, deaths: 0, points: 70, currentStreak: 7, bestStreak: 7 });
+      const time = Date.parse(ts());
+      atTheSameMoment(this, () =>
+        otherHandlerSaves(this, this.player.id, (s) => ({ deaths: s.deaths + 1, points: s.points - 5, currentStreak: 0, lastDeathTs: new Date(time).toISOString() })),
+      );
+
+      const second = await deathAt(this, time, killer);
+      ok(second);
+      expect(logsOf(second)).to.match(/already counted/);
+      expect(statsOf(this, this.player.id)).to.include({ deaths: 1, points: 65, currentStreak: 0 });
+      expect(statsOf(this, killer.player.id)).to.equal(null);
+      expect(this.currency.balanceOf(killer.player.id)).to.equal(0);
+    },
+  }),
+
+  createModuleTest({
+    name: 'two kills at the same moment: both are booked, each on its own streak value, the milestone is paid once',
     module: MODULE,
     now: NOW,
     userConfig: { awardCurrency: true, namedStreaksEnabled: true, namedStreaks: [{ kills: 5, name: 'Rampage', bonusPoints: 40 }] },
     test: async function () {
-      const before = { kills: 4, pvpKills: 0, mobKills: 4, deaths: 0, points: 4, currentStreak: 4, bestStreak: 4 };
-      seedStats(this, this.player.id, before);
-      ok(await mobKill(this));
-      expect(statsOf(this, this.player.id)!.points).to.equal(4 + 1 + 25 + 40);
+      seedStats(this, this.player.id, { kills: 4, pvpKills: 0, mobKills: 4, deaths: 0, points: 4, currentStreak: 4, bestStreak: 4 });
+      // This handler reads streak 4; before it saves, the other kill is saved as streak 5 with its milestone.
+      atTheSameMoment(this, () =>
+        otherHandlerSaves(this, this.player.id, (s) => ({ kills: 5, mobKills: 5, points: s.points + 1 + 25 + 40, currentStreak: 5, bestStreak: 5 })),
+      );
 
-      // The second handler still sees the stats record from before the first kill; the counter is at 5.
-      seedLegacy(this, this.player.id, { ...before, streakV: 2 });
       ok(await mobKill(this));
-      expect(statsOf(this, this.player.id)).to.include({ points: 4 + 1, currentStreak: 6 });
-      expect(this.currency.balanceOf(this.player.id)).to.equal(66 + 1);
-      expect(broadcasts(this)).to.have.length(1);
+      expect(statsOf(this, this.player.id)).to.include({ kills: 6, mobKills: 6, points: 4 + 66 + 1, currentStreak: 6, bestStreak: 6 });
+      // Paid: exactly the points this handler booked. No second milestone.
+      expect(this.currency.balanceOf(this.player.id)).to.equal(1);
+      expect(broadcasts(this)).to.deep.equal([]);
+      // Every save carried the row version it was based on.
+      const updates = this.client.stubs.variable.variableControllerUpdate!.getCalls().map((c) => c.args[1] as { version?: number });
+      expect(updates).to.have.length(2);
+      for (const update of updates) expect(update.version).to.be.a('number');
     },
   }),
 
   createModuleTest({
-    name: 'a kill saved while another handler works is not overwritten: the change is applied on the fresh record',
+    name: 'first kills of a new player at the same moment: the second one finds the new record and adds to it',
     module: MODULE,
     now: NOW,
-    player: { name: 'Victim' },
+    userConfig: { awardCurrency: true },
     test: async function () {
-      seedStats(this, this.player.id, { kills: 7, pvpKills: 0, mobKills: 7, deaths: 0, points: 40, currentStreak: 7, bestStreak: 7 });
-      // Right after the death handler reads the stats it is about to change, a kill of the same player
-      // lands (+1 kill, +30 points from a milestone bonus).
-      let statsReads = 0;
-      interleave(this, (keys) => {
-        if (!keys.includes('kt_stats') || ++statsReads !== 2) return;
-        const row = rowOf(this, 'kt_stats', this.player.id)!;
-        const stored = JSON.parse(row.value) as Stats;
-        row.value = JSON.stringify({ ...stored, kills: stored.kills + 1, mobKills: stored.mobKills + 1, points: stored.points + 30 });
-      });
+      // Both handlers find no record; the other one creates it first.
+      atTheSameMoment(this, () =>
+        otherHandlerSaves(this, this.player.id, () => ({ kills: 1, mobKills: 1, points: 1, currentStreak: 1, bestStreak: 1 })),
+      );
 
-      ok(await death(this));
-      expect(statsOf(this, this.player.id)).to.include({ kills: 8, mobKills: 8, deaths: 1, points: 40 + 30 - 5, currentStreak: 0 });
+      ok(await mobKill(this));
+      expect(statsOf(this, this.player.id)).to.include({ kills: 2, mobKills: 2, points: 2, currentStreak: 2, bestStreak: 2 });
+      expect(this.currency.balanceOf(this.player.id)).to.equal(1);
+      expect(keysOf(this, this.player.id)).to.deep.equal(['kt_stats']);
     },
   }),
 
   createModuleTest({
-    name: 'when the atomic counter is not available, kills and deaths are still counted, without streak bonus or shutdown',
+    name: 'a kill saved while a death is handled is not overwritten, and its streak is the one that ends',
     module: MODULE,
     now: NOW,
-    userConfig: { awardCurrency: true, ...SHUTDOWN, streakBonusInterval: 2, namedStreaksEnabled: true, namedStreaks: [{ kills: 1, name: 'First Blood', bonusPoints: 9 }] },
+    userConfig: { ...SHUTDOWN, shutdownCooldownMinutes: 0 },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }],
+    test: async function () {
+      const killer = this.otherPlayers[0]!;
+      seedStats(this, this.player.id, { kills: 4, pvpKills: 0, mobKills: 4, deaths: 0, points: 40, currentStreak: 4, bestStreak: 4 });
+      // Right after the death handler reads the record, a kill of the same player is saved (streak 5, +30 points).
+      atTheSameMoment(this, () =>
+        otherHandlerSaves(this, this.player.id, (s) => ({ kills: s.kills + 1, mobKills: s.mobKills + 1, points: s.points + 30, currentStreak: 5, bestStreak: 5 })),
+      );
+
+      ok(await death(this, killer));
+      expect(statsOf(this, this.player.id)).to.include({ kills: 5, mobKills: 5, deaths: 1, points: 40 + 30 - 5, currentStreak: 0, bestStreak: 5 });
+      expect(broadcasts(this)).to.deep.equal(["Killer ended Victim's 5-kill streak (+75 points)"]);
+      // The next kill of the victim starts a new streak at 1.
+      ok(await mobKill(this));
+      expect(statsOf(this, this.player.id)!.currentStreak).to.equal(1);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a kill whose stats cannot be saved pays nothing and fails loudly',
+    module: MODULE,
+    now: NOW,
+    userConfig: { awardCurrency: true, streakBonusInterval: 1 },
+    setup: function () {
+      this.client.stubs.variable.variableControllerCreate!.rejects(new Error('Request failed with status code 500'));
+    },
+    test: async function () {
+      const result = await mobKill(this);
+      expect(result.success).to.be.false;
+      expect(this.currency.balanceOf(this.player.id)).to.equal(0);
+      expect(broadcasts(this)).to.deep.equal([]);
+    },
+  }),
+
+  createModuleTest({
+    name: 'when the cooldown gate is not available, kills, deaths and streaks are still counted, without the shutdown bonus',
+    module: MODULE,
+    now: NOW,
+    userConfig: { awardCurrency: true, ...SHUTDOWN },
     player: { name: 'Victim' },
     otherPlayers: [{ name: 'Killer' }],
     setup: function () {
@@ -370,19 +463,43 @@ const tests = [
     },
     test: async function () {
       const killer = this.otherPlayers[0]!;
-      const first = await mobKill(this);
-      ok(first);
-      expect(logsOf(first)).to.match(/streak counter not available/);
+      ok(await mobKill(this));
       ok(await mobKill(this));
       expect(statsOf(this, this.player.id)).to.deep.equal({ kills: 2, pvpKills: 0, mobKills: 2, deaths: 0, points: 2, currentStreak: 2, bestStreak: 2 });
 
-      seedLegacy(this, this.player.id, { kills: 9, pvpKills: 0, mobKills: 9, deaths: 0, points: 9, currentStreak: 9, bestStreak: 9, streakV: 2 });
+      seedStats(this, this.player.id, { kills: 9, pvpKills: 0, mobKills: 9, deaths: 0, points: 9, currentStreak: 9, bestStreak: 9 });
       const died = await death(this, killer);
       ok(died);
-      expect(logsOf(died)).to.match(/death gate not available/);
+      expect(logsOf(died)).to.match(/shutdown cooldown gate failed/);
       expect(statsOf(this, this.player.id)).to.include({ deaths: 1, points: 4, currentStreak: 0 });
       expect(statsOf(this, killer.player.id)).to.include({ kills: 1, pvpKills: 1, points: 10, currentStreak: 1 });
       expect(this.currency.balanceOf(killer.player.id)).to.equal(10);
+      expect(broadcasts(this)).to.deep.equal([]);
+    },
+  }),
+
+  createModuleTest({
+    name: 'shutdown: when the kill cannot be booked the cooldown is given back, nothing is paid or announced',
+    module: MODULE,
+    now: NOW,
+    userConfig: { awardCurrency: true, ...SHUTDOWN, shutdownCooldownMinutes: 30 },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }],
+    setup: function () {
+      // The victim has a record (update works); the killer has none and its create fails.
+      this.client.stubs.variable.variableControllerCreate!.rejects(new Error('Request failed with status code 500'));
+    },
+    test: async function () {
+      const killer = this.otherPlayers[0]!;
+      this.variables.insert({ key: 'kt_stats', value: JSON.stringify({ kills: 6, points: 100, currentStreak: 6, bestStreak: 6 }), gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: this.player.id });
+
+      const result = await death(this, killer);
+      expect(result.success).to.be.false;
+      expect(statsOf(this, this.player.id)).to.include({ deaths: 1, currentStreak: 0 });
+      expect(statsOf(this, killer.player.id)).to.equal(null);
+      // Claimed (1) and given back (0): the next shutdown by this killer on this victim is not blocked.
+      expect(rowOf(this, `kt_sd:${this.player.id}`, killer.player.id)!.value).to.equal('0');
+      expect(this.currency.balanceOf(killer.player.id)).to.equal(0);
       expect(broadcasts(this)).to.deep.equal([]);
     },
   }),
@@ -406,7 +523,6 @@ const tests = [
       seedStats(this, this.player.id, { kills: 7, pvpKills: 7, mobKills: 0, deaths: 0, points: 70, currentStreak: 7, bestStreak: 7 });
       ok(await death(this, { pog: this.pog, player: this.player }));
       // Some games leave the victim's gameId out of the event: the looked-up attacker is still the victim.
-      deathGatePassed(this);
       ok(await this.runHook('on-death', { eventData: { attacker: { gameId: this.pog.gameId }, timestamp: ts() } }));
 
       expect(statsOf(this, this.player.id)).to.include({ deaths: 2, pvpKills: 7, kills: 7, points: 60, currentStreak: 0 });
@@ -602,7 +718,7 @@ const tests = [
       expect(statsOf(this, killer.player.id)!.points).to.equal(10 + 80 + 10);
       expect(broadcasts(this)).to.have.length(1);
       // The streak is over all the same: it cannot be collected by the next killer.
-      expect(counterOf(this, this.player.id)).to.equal(0);
+      expect(statsOf(this, this.player.id)!.currentStreak).to.equal(0);
 
       streak();
       ok(await death(this, other));
@@ -624,12 +740,9 @@ const tests = [
       ok(await death(this, killer));
       expect(statsOf(this, killer.player.id)!.points).to.equal(90);
 
-      // A second handler that still sees the stats record with the streak; the counter was already taken.
-      seedLegacy(this, this.player.id, { ...stats, streakV: 2 });
       ok(await death(this, other));
       expect(statsOf(this, other.player.id)!.points).to.equal(10);
       expect(broadcasts(this)).to.have.length(1);
-      expect(statsOf(this, this.player.id)!.currentStreak).to.equal(0);
       // Other paid no cooldown for nothing: the next real streak of this victim is theirs.
       expect(keysOf(this, other.player.id)).to.not.include(`kt_sd:${this.player.id}`);
       seedStats(this, this.player.id, stats);
@@ -639,7 +752,7 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'shutdown: two deaths that take the same streak at the same instant: one gets it, the counter never goes negative',
+    name: 'shutdown: two deaths that end the same streak at the same moment: one killer gets it',
     module: MODULE,
     now: NOW,
     userConfig: { ...SHUTDOWN, shutdownCooldownMinutes: 0 },
@@ -648,42 +761,15 @@ const tests = [
     test: async function () {
       const killer = this.otherPlayers[0]!;
       seedStats(this, this.player.id, { kills: 6, pvpKills: 6, mobKills: 0, deaths: 0, points: 100, currentStreak: 6, bestStreak: 6 });
-      // This handler reads the counter at 6; before it subtracts, the other handler has taken the 6.
-      interleave(this, (keys) => {
-        if (keys.includes('kt_streak')) rowOf(this, 'kt_streak', this.player.id)!.value = '0';
-      });
+      // This handler reads streak 6; before it saves, the handler of another death has ended the streak.
+      atTheSameMoment(this, () =>
+        otherHandlerSaves(this, this.player.id, (s) => ({ deaths: s.deaths + 1, points: s.points - 5, currentStreak: 0, lastDeathTs: new Date(NOW.getTime() - 60_000).toISOString() })),
+      );
 
       ok(await death(this, killer));
+      expect(statsOf(this, this.player.id)).to.include({ deaths: 2, points: 90, currentStreak: 0 });
       expect(statsOf(this, killer.player.id)!.points).to.equal(10);
       expect(broadcasts(this)).to.deep.equal([]);
-      expect(counterOf(this, this.player.id)).to.equal(0);
-    },
-  }),
-
-  createModuleTest({
-    name: 'shutdown: a kill by the victim that lands while the death is handled cannot bring the streak back',
-    module: MODULE,
-    now: NOW,
-    userConfig: { ...SHUTDOWN, shutdownCooldownMinutes: 0 },
-    player: { name: 'Victim' },
-    otherPlayers: [{ name: 'Killer' }, { name: 'Other' }],
-    test: async function () {
-      const [killer, other] = [this.otherPlayers[0]!, this.otherPlayers[1]!];
-      const stats = { kills: 6, pvpKills: 6, mobKills: 0, deaths: 0, points: 100, currentStreak: 6, bestStreak: 6 };
-      seedStats(this, this.player.id, stats);
-      ok(await death(this, killer));
-      expect(statsOf(this, killer.player.id)!.points).to.equal(90);
-
-      // The victim's own kill handler, started before the death, now writes its old picture of the record.
-      seedLegacy(this, this.player.id, { ...stats, kills: 7, currentStreak: 7, bestStreak: 7, streakV: 2 });
-      expect(counterOf(this, this.player.id)).to.equal(0);
-
-      ok(await death(this, other));
-      expect(statsOf(this, other.player.id)!.points).to.equal(10);
-      expect(broadcasts(this)).to.have.length(1);
-      // The next kill of the victim starts a new streak at 1.
-      ok(await mobKill(this));
-      expect(statsOf(this, this.player.id)!.currentStreak).to.equal(1);
     },
   }),
 
@@ -893,8 +979,30 @@ const tests = [
 
       ok(await this.runCommand('resetstats', { player: 'John' }, { chatMessage: '@resetstats John Doe' }));
       expect(statsOf(this, john.player.id)).to.equal(null);
-      expect(rowOf(this, 'kt_streak', john.player.id), 'streak counter after a reset').to.equal(undefined);
       expect(this.pms()).to.deep.equal(['Kill stats for "John Doe" have been reset (Season 1).']);
+    },
+  }),
+
+  createModuleTest({
+    name: 'resetstats all: the admin is told when records could not be deleted',
+    module: MODULE,
+    now: NOW,
+    settings: { commandPrefix: '@' },
+    player: { name: 'Admin' },
+    otherPlayers: [{ name: 'Alice' }, { name: 'Bob' }],
+    test: async function () {
+      for (const other of this.otherPlayers) seedStats(this, other.player.id, { kills: 9, points: 90, currentStreak: 4 });
+      ok(await this.runCommand('resetstats', { player: 'all' }));
+      expect(this.variables.all.map((r) => r.key)).to.deep.equal(['kt_season']);
+      expect(this.pms()).to.deep.equal(['Season 2 has begun! All kill stats have been reset.']);
+
+      for (const other of this.otherPlayers) seedStats(this, other.player.id, { kills: 9, points: 90, currentStreak: 4 });
+      this.client.stubs.variable.variableControllerDelete!.rejects(new Error('Request failed with status code 500'));
+      ok(await this.runCommand('resetstats', { player: 'all' }));
+      expect(this.pms().slice(1)).to.deep.equal([
+        'Season 3 has begun! All kill stats have been reset.',
+        'Warning: 2 stats records could not be deleted and still hold old numbers. Run @resetstats all again.',
+      ]);
     },
   }),
 

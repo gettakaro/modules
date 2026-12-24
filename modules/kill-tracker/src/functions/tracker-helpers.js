@@ -1,8 +1,6 @@
 import { takaro } from '@takaro/helpers';
 
 export const STATS_KEY = 'kt_stats';
-// The current streak of a player as an atomic counter (1.1.0). kt_stats.currentStreak mirrors it for display.
-export const STREAK_KEY = 'kt_streak';
 export const SEASON_KEY = 'kt_season';
 
 export const DEFAULT_STATS = {
@@ -51,9 +49,7 @@ async function writeVariable(gameServerId, moduleId, key, playerId, value) {
 /**
  * Get stats for a specific player. Returns DEFAULT_STATS if not found.
  * Merges parsed value with DEFAULT_STATS so partial/old records never cause NaN.
- *
- * Note: read-modify-write — concurrent events for the same player may lose an update
- * (no atomic ops in the variable API). Accepted limitation; rare in practice.
+ * Read only: every change goes through updatePlayerStats (versioned write).
  */
 export async function getPlayerStats(gameServerId, moduleId, playerId) {
   const variable = await findVariable(gameServerId, moduleId, STATS_KEY, playerId);
@@ -66,10 +62,6 @@ export async function getPlayerStats(gameServerId, moduleId, playerId) {
   }
 }
 
-export async function setPlayerStats(gameServerId, moduleId, playerId, stats) {
-  await writeVariable(gameServerId, moduleId, STATS_KEY, playerId, stats);
-}
-
 function parseStats(variable, playerId) {
   if (!variable) return { ...DEFAULT_STATS };
   try {
@@ -80,31 +72,44 @@ function parseStats(variable, playerId) {
   }
 }
 
+function httpStatus(err) {
+  const status = err && (err.status ?? (err.response && err.response.status));
+  if (status) return Number(status);
+  const match = /status code (\d{3})/.exec(String(err && err.message));
+  return match ? Number(match[1]) : null;
+}
+
+// Handlers of one player that run at the same moment take turns; each turn is one read and one write.
+const STATS_WRITE_ATTEMPTS = 12;
+
 /**
- * Changes the stored stats of a player with `mutate(stats)` (synchronous, may run more than once) and
- * returns what was saved. The record is read again right before the write: when another handler wrote
- * in between, the change is applied again on the fresh record, so that handler's kills, deaths and
- * points are not overwritten. The variable API has no compare-and-set, so a write in the last
- * milliseconds can still be lost; nothing that pays out depends on this record alone.
+ * Changes the stored stats of a player with `mutate(stats, exists)` and returns what was saved.
+ * The write carries the row version that was read: when another handler saved in between, Takaro
+ * refuses it (409) and the change is made again on the fresh record. So no kill, death or point is
+ * lost or counted on an old streak, and what `mutate` saw last is exactly what is stored.
+ * `mutate` is synchronous and may run several times; when it returns false nothing is written and
+ * null is returned. Throws when the record could not be saved: the caller must then pay out nothing.
  */
 export async function updatePlayerStats(gameServerId, moduleId, playerId, mutate) {
-  const attempts = 3;
-  for (let attempt = 1; ; attempt++) {
-    const before = await findVariable(gameServerId, moduleId, STATS_KEY, playerId);
-    const stats = parseStats(before, playerId);
-    mutate(stats);
-    const current = await findVariable(gameServerId, moduleId, STATS_KEY, playerId);
-    const changed = (before ? before.value : null) !== (current ? current.value : null);
-    if (changed && attempt < attempts) continue;
-    if (changed) console.error(`tracker-helpers: stats of player ${playerId} keep changing, saving anyway`);
+  for (let attempt = 1; attempt <= STATS_WRITE_ATTEMPTS; attempt++) {
+    const row = await findVariable(gameServerId, moduleId, STATS_KEY, playerId);
+    const stats = parseStats(row, playerId);
+    if (mutate(stats, Boolean(row)) === false) return null;
     const value = JSON.stringify(stats);
-    if (current) {
-      await takaro.variable.variableControllerUpdate(current.id, { value });
-    } else {
-      await takaro.variable.variableControllerCreate({ key: STATS_KEY, value, gameServerId, moduleId, playerId });
+    try {
+      if (row) {
+        await takaro.variable.variableControllerUpdate(row.id, { value, version: row.version });
+      } else {
+        await takaro.variable.variableControllerCreate({ key: STATS_KEY, value, gameServerId, moduleId, playerId });
+      }
+      return stats;
+    } catch (err) {
+      const status = httpStatus(err);
+      // 409: another handler wrote (or created) the record first. 404: it was reset meanwhile. Read again.
+      if (status !== 409 && status !== 404) throw err;
     }
-    return stats;
   }
+  throw new Error(`stats of player ${playerId} changed ${STATS_WRITE_ATTEMPTS} times in a row, not saved`);
 }
 
 export async function getAllPlayerStats(gameServerId, moduleId) {
@@ -141,46 +146,46 @@ export async function getAllPlayerStats(gameServerId, moduleId) {
   return results;
 }
 
+/** Deletes every stats record of this installation. Returns how many records could NOT be deleted. */
 export async function deleteAllPlayerStats(gameServerId, moduleId) {
   const limit = 100;
-  let iterations = 0;
+  const failed = new Set();
 
-  while (true) {
-    if (iterations > 100) {
-      console.error('deleteAllPlayerStats: safety limit reached, some records may remain');
-      break;
-    }
-
+  for (let pass = 0; pass < 1000; pass++) {
+    // Records that could not be deleted stay at the front of the list: page past them.
     const res = await takaro.variable.variableControllerSearch({
       filters: {
-        key: [STATS_KEY, STREAK_KEY],
+        key: [STATS_KEY],
         gameServerId: [gameServerId],
         moduleId: [moduleId],
       },
       limit,
-      page: 0,
+      page: Math.floor(failed.size / limit),
     });
 
-    const records = res.data.data;
-    if (records.length === 0) break;
-
-    // Delete all records in parallel; use allSettled so one failure doesn't abort the rest
-    const results = await Promise.allSettled(records.map((record) => takaro.variable.variableControllerDelete(record.id)));
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        console.error(`tracker-helpers: deleteAllPlayerStats failed to delete a variable: ${result.reason}`);
-      }
+    const records = res.data.data.filter((record) => !failed.has(record.id));
+    if (records.length === 0) {
+      if (res.data.data.length < limit) break;
+      continue;
     }
 
-    if (records.length < limit) break;
-    iterations++;
+    // In small groups: the sandbox allows 16 requests at a time. allSettled: one failure does not stop the rest.
+    for (let i = 0; i < records.length; i += 10) {
+      const group = records.slice(i, i + 10);
+      const results = await Promise.allSettled(group.map((record) => takaro.variable.variableControllerDelete(record.id)));
+      results.forEach((result, index) => {
+        if (result.status === 'rejected' && httpStatus(result.reason) !== 404) {
+          failed.add(group[index].id);
+          console.error(`tracker-helpers: deleteAllPlayerStats failed to delete a variable: ${result.reason}`);
+        }
+      });
+    }
   }
+  return failed.size;
 }
 
-// Returns true if a stats record was found and deleted, false if none existed. The streak counter goes too.
+// Returns true if a stats record was found and deleted, false if none existed.
 export async function deletePlayerStats(gameServerId, moduleId, playerId) {
-  const streak = await findVariable(gameServerId, moduleId, STREAK_KEY, playerId);
-  if (streak) await takaro.variable.variableControllerDelete(streak.id);
   const variable = await findVariable(gameServerId, moduleId, STATS_KEY, playerId);
   if (variable) {
     await takaro.variable.variableControllerDelete(variable.id);
@@ -234,9 +239,8 @@ export const DEFAULT_NAMED_STREAKS = [
   { kills: 15, name: 'Godlike', bonusPoints: 0 },
 ];
 
-// One death per player inside this window: the same death handled twice at the same moment counts once.
-// One row per player that expires by itself, not one row per event.
-const DEATH_GATE_TTL_MS = 3 * 1000;
+// A death whose event time is this close to the last counted death of the player is the same death again.
+const DEATH_REPEAT_MS = 2000;
 const MAX_POINTS = 1e9;
 const DISCORD_MAX = 1900;
 
@@ -336,25 +340,23 @@ export function readConfig(raw) {
 }
 
 // 7 Days to Die: Takaro reads kills and deaths from log lines with patterns that are not anchored, and the
-// log also echoes text that players or commands produce (chat, "Executing command 'say ...'", ...). Such a
-// line can come in as a kill or death event (gettakaro/takaro#8099). The event carries the line as `msg`.
-// A real line STARTS with one of these markers (after the optional log timestamp).
+// log also echoes text that players or commands produce (chat, "Executing command 'say ...'", "Denying
+// command '...'"). Such a line comes in as a kill or death event (gettakaro/takaro#8099), with the line as
+// `msg`. These are Takaro's own 7 Days to Die patterns: a real line matches from its first character.
 const LOG_PREFIX = /^\d{4}-\d\d-\d\dT\S+ \S+ INF /;
-const REAL_KILL_LINE = /^(?:\[(?:CSMM_Patrons|PrismaCore)\]entityKilled: |Entity .+ \d+ killed by .+ \d+$)/;
-const REAL_DEATH_LINE = /^(?:\[(?:CSMM_Patrons|PrismaCore)\]playerDied: |GMSG: Player ')/;
-// Text that only a 7 Days to Die log line has. Found anywhere else than at the start, the line quotes it.
-const SDTD_MARKER = /entityKilled: |playerDied: |GMSG: |Chat \(from '|Chat handled by mod '|Executing command '|Entity .+ \d+ killed by /;
+const SDTD_KILL = /\[(?:CSMM_Patrons|PrismaCore)\]entityKilled: .+ \(.+\) killed \w+ .+ with .+|Entity [\w\s\u00C0-\u024F]+ \d+ killed by .+ \d+/;
+const SDTD_DEATH = /GMSG: Player '.+' died|\[(?:CSMM_Patrons|PrismaCore)\]playerDied: .+ \(.+\) died @ [-\d]+ [-\d]+ [-\d]+/;
 
 /**
- * False when the event was read from a log line that only quotes a kill or death (chat, a command echo).
- * kind: 'kill' or 'death'. Events without a line (`msg`), and lines of other games, are trusted.
+ * False when the event was read from a log line that only quotes a kill or death: the 7 Days to Die
+ * pattern of this event is in the line, but not at its start. kind: 'kill' or 'death'.
+ * Events without a line and lines without that pattern (other games write their own text) are trusted.
  */
 export function isRealEvent(eventData, kind) {
   const raw = eventData && typeof eventData.msg === 'string' ? eventData.msg.trim() : '';
   if (raw === '') return true;
-  const msg = raw.replace(LOG_PREFIX, '');
-  if ((kind === 'kill' ? REAL_KILL_LINE : REAL_DEATH_LINE).test(msg)) return true;
-  return !SDTD_MARKER.test(msg);
+  const match = (kind === 'kill' ? SDTD_KILL : SDTD_DEATH).exec(raw.replace(LOG_PREFIX, ''));
+  return !match || match.index === 0;
 }
 
 async function incrementVariable(gameServerId, moduleId, playerId, key, amount, ttlMs) {
@@ -365,78 +367,53 @@ async function incrementVariable(gameServerId, moduleId, playerId, key, amount, 
   return Number(res.data.data.value);
 }
 
-/** Atomic once-gate: of all callers inside the time window only the first gets true. */
-export async function firstTime(gameServerId, moduleId, playerId, key, ttlMs) {
-  return (await incrementVariable(gameServerId, moduleId, playerId, key, 1, ttlMs)) === 1;
-}
-
-/**
- * True when this death has not been handled yet. A death with the timestamp of the last counted death is a
- * repeat; two deaths of one player inside a few seconds are one death handled twice. When the gate cannot
- * be reached the death is counted: plain stat tracking never depends on it.
- */
-export async function claimDeath(gameServerId, moduleId, playerId, eventData, stats) {
-  const ts = eventData && eventData.timestamp ? String(eventData.timestamp) : '';
-  if (ts && stats.lastDeathTs === ts) return false;
-  try {
-    return await firstTime(gameServerId, moduleId, playerId, 'kt_dg', DEATH_GATE_TTL_MS);
-  } catch (err) {
-    console.error(`kill-tracker: death gate not available, counting the death without it: ${err}`);
-    return true;
-  }
-}
-
 function wholeNumber(value) {
   const n = Math.floor(Number(value));
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 /**
- * Ends the streak of a player who died and returns { ended, remaining }: `ended` kills were taken off the
- * atomic streak counter by this call. Of two calls for the same streak only one gets it (the other sees a
- * negative counter and gives its part back), so a streak is shut down once. Kills booked while the death
- * is handled stay on the counter as `remaining`. Throws when the counter cannot be reached.
+ * Books the death of a player: deaths, death penalty, streak reset. Returns { stats, endedStreak }, or
+ * null when this death was already counted. All of it is one versioned save of the stats record:
+ * - a streak is ended by exactly one death, also when a kill of the victim or a second death is handled
+ *   at the same moment (`endedStreak` is what the stored record held when this save went through);
+ * - a repeat is told by EVENT time: a death within two seconds of the last counted death of this player
+ *   is the same death delivered again. Deaths further apart always count, however late they are handled.
  */
-export async function takeStreak(gameServerId, moduleId, playerId, stats) {
-  if (stats.streakV !== 2) {
-    // A record written by 1.0.0: the streak is only in the stats record, there is no counter yet.
-    return { ended: wholeNumber(stats.currentStreak), remaining: 0 };
-  }
-  const row = await findVariable(gameServerId, moduleId, STREAK_KEY, playerId);
-  const value = row ? wholeNumber(row.value) : 0;
-  if (value === 0) return { ended: 0, remaining: 0 };
-  const left = await incrementVariable(gameServerId, moduleId, playerId, STREAK_KEY, -value);
-  if (left < 0) {
-    await incrementVariable(gameServerId, moduleId, playerId, STREAK_KEY, value);
-    return { ended: 0, remaining: 0 };
-  }
-  return { ended: value, remaining: left };
+export async function bookDeath(gameServerId, moduleId, playerId, config, eventData) {
+  const eventTime = eventData && eventData.timestamp ? Date.parse(eventData.timestamp) : NaN;
+  let endedStreak = 0;
+  const stats = await updatePlayerStats(gameServerId, moduleId, playerId, (s) => {
+    const lastDeath = s.lastDeathTs ? Date.parse(s.lastDeathTs) : NaN;
+    if (Number.isFinite(eventTime) && Number.isFinite(lastDeath) && Math.abs(eventTime - lastDeath) < DEATH_REPEAT_MS) return false;
+    s.deaths += 1;
+    s.points = Math.max(0, s.points - config.deathPenalty);
+    endedStreak = 0;
+    if (config.streakResetOnDeath) {
+      endedStreak = wholeNumber(s.currentStreak);
+      s.currentStreak = 0;
+    }
+    if (Number.isFinite(eventTime)) s.lastDeathTs = new Date(eventTime).toISOString();
+    return true;
+  });
+  return stats ? { stats, endedStreak } : null;
 }
 
 /**
- * Books one kill for a player: stats, points, streak and streak bonuses, saved before it returns.
+ * Books one kill for a player: stats, points, streak and streak bonuses, in one versioned save.
  * killType 'pvp' or 'mob'; with streakKillTypes 'pvp' a mob kill leaves the streak alone.
- * The streak comes from an atomic counter, so two kills handled at the same moment get two different
- * streak values and a milestone (every-N bonus, named streak) is reached by exactly one of them.
- * When the counter cannot be reached the kill is still counted, without streak bonus.
+ * Kills handled at the same moment are saved one after the other, so each gets its own streak value and
+ * a milestone (every-N bonus, named streak) is reached by exactly one of them.
  * `extraPoints` (a shutdown bonus) is added in the same save.
- * Returns { stats, pointsEarned, bonusAwarded, namedStreak, namedBonus }.
+ * Returns { stats, pointsEarned, bonusAwarded, namedStreak, namedBonus }. Throws when the kill could not
+ * be saved: nothing was booked, so nothing may be paid.
  */
 export async function bookKill(gameServerId, moduleId, playerId, killType, config, basePoints, multiplier, extraPoints = 0) {
   const countsForStreak = killType === 'pvp' || config.streakKillTypes !== 'pvp';
-  let counter = null;
-  if (countsForStreak) {
-    try {
-      counter = await incrementVariable(gameServerId, moduleId, playerId, STREAK_KEY, 1);
-    } catch (err) {
-      console.error(`kill-tracker: streak counter not available, counting the kill without streak bonus: ${err}`);
-    }
-  }
-
   const pointsEarned = basePoints * multiplier;
   let result;
   const stats = await updatePlayerStats(gameServerId, moduleId, playerId, (s) => {
-    result = { pointsEarned, bonusAwarded: 0, namedStreak: null, namedBonus: 0, legacyStreak: 0 };
+    result = { pointsEarned, bonusAwarded: 0, namedStreak: null, namedBonus: 0 };
     s.kills += 1;
     if (killType === 'pvp') {
       s.pvpKills += 1;
@@ -444,36 +421,17 @@ export async function bookKill(gameServerId, moduleId, playerId, killType, confi
       s.mobKills += 1;
     }
     if (countsForStreak) {
-      let streak;
-      if (counter === null) {
-        streak = wholeNumber(s.currentStreak) + 1;
-      } else {
-        streak = Math.max(1, counter);
-        if (counter === 1 && s.streakV !== 2) {
-          // First kill since the update from 1.0.0: carry the streak of the old record over.
-          result.legacyStreak = wholeNumber(s.currentStreak);
-          streak += result.legacyStreak;
-        }
-        s.streakV = 2;
-        if (config.streakBonusInterval > 0 && streak % config.streakBonusInterval === 0) {
-          result.bonusAwarded = config.streakBonusPoints;
-        }
-        result.namedStreak = (config.namedStreaks || []).find((n) => n.kills === streak) || null;
-        result.namedBonus = result.namedStreak ? result.namedStreak.bonusPoints : 0;
+      s.currentStreak = wholeNumber(s.currentStreak) + 1;
+      if (s.currentStreak > s.bestStreak) s.bestStreak = s.currentStreak;
+      if (config.streakBonusInterval > 0 && s.currentStreak % config.streakBonusInterval === 0) {
+        result.bonusAwarded = config.streakBonusPoints;
       }
-      s.currentStreak = streak;
-      if (streak > s.bestStreak) s.bestStreak = streak;
+      result.namedStreak = (config.namedStreaks || []).find((n) => n.kills === s.currentStreak) || null;
+      result.namedBonus = result.namedStreak ? result.namedStreak.bonusPoints : 0;
     }
     s.points += pointsEarned + result.bonusAwarded + result.namedBonus + extraPoints;
+    return true;
   });
-
-  if (result.legacyStreak > 0) {
-    try {
-      await incrementVariable(gameServerId, moduleId, playerId, STREAK_KEY, result.legacyStreak);
-    } catch (err) {
-      console.error(`kill-tracker: could not carry over the old streak of player ${playerId}: ${err}`);
-    }
-  }
   return { stats, ...result };
 }
 
@@ -485,17 +443,30 @@ export function shutdownBonus(config, endedStreak) {
   return Math.max(0, Math.min(raw, config.shutdownBonusMax));
 }
 
+const cooldownKey = (victimPlayerId) => `kt_sd:${victimPlayerId}`;
+
 /**
- * The killer's cooldown on this victim, claimed atomically. Call it only after takeStreak gave this death
- * the streak, so a kill that ends no streak never uses up the cooldown.
- * False when this killer already ended a streak of this victim inside the cooldown.
+ * The killer's cooldown on this victim, claimed atomically. Call it only for a death that really ended a
+ * streak (bookDeath), so a kill that ends no streak never uses up the cooldown.
+ * Returns 'free' (claimed), 'none' (no cooldown configured) or 'blocked' (this killer already ended a
+ * streak of this victim inside the cooldown).
  */
 export async function claimShutdownCooldown(gameServerId, moduleId, killerPlayerId, victimPlayerId, config) {
   const cooldownMs = config.shutdownCooldownMinutes * 60 * 1000;
-  if (!(cooldownMs > 0)) return true;
-  const free = await firstTime(gameServerId, moduleId, killerPlayerId, `kt_sd:${victimPlayerId}`, cooldownMs);
-  if (!free) console.log(`kill-tracker: shutdown of ${victimPlayerId} by ${killerPlayerId} is inside the cooldown, no bonus`);
-  return free;
+  if (!(cooldownMs > 0)) return 'none';
+  const value = await incrementVariable(gameServerId, moduleId, killerPlayerId, cooldownKey(victimPlayerId), 1, cooldownMs);
+  if (value === 1) return 'free';
+  console.log(`kill-tracker: shutdown of ${victimPlayerId} by ${killerPlayerId} is inside the cooldown, no bonus`);
+  return 'blocked';
+}
+
+/** Gives a claimed cooldown back when the shutdown it was claimed for could not be booked. */
+export async function releaseShutdownCooldown(gameServerId, moduleId, killerPlayerId, victimPlayerId) {
+  try {
+    await incrementVariable(gameServerId, moduleId, killerPlayerId, cooldownKey(victimPlayerId), -1);
+  } catch (err) {
+    console.error(`kill-tracker: could not give back the shutdown cooldown of ${killerPlayerId} on ${victimPlayerId}: ${err}`);
+  }
 }
 
 async function getSetting(gameServerId, key, fallback) {
