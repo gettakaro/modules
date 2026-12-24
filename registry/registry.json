@@ -894,7 +894,7 @@
       "versionDetails": [
         {
           "version": "1.0.0",
-          "sha256": "75a66b00681e79753d8247c07fb4cdfb905311bc868e5a429a966de4bf65fa69",
+          "sha256": "fd0da0fc5b42b053d6824aa7dafa681ea5f1ccc5544eaf943650d58019e36f58",
           "requiredCapabilities": [
             "chat.send",
             "items.give"

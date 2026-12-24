@@ -446,12 +446,13 @@ async function playerRows(ctx, playerId) {
  * dayXp: Map 'seasonId:day' -> xp, pending: [rows] }.
  */
 export async function playerSnapshot(ctx, playerId) {
-  const snap = { xp: new Map(), claimed: new Map(), dayXp: new Map(), pending: [], stuck: [], owed: [] };
+  const snap = { xp: new Map(), claimed: new Map(), dayXp: new Map(), pending: [], stuck: [], owed: [], owedBroken: [] };
   for (const row of await playerRows(ctx, playerId)) {
     const key = String(row.key);
     if (key.startsWith(XP_PREFIX)) snap.xp.set(key.slice(XP_PREFIX.length), Math.max(0, rowInt(row)));
     else if (key.startsWith(CLAIM_PREFIX)) snap.claimed.set(key.slice(CLAIM_PREFIX.length), Math.max(0, rowInt(row)));
-    else if (key.startsWith(OWED_PREFIX)) rowInt(row) > 0 && snap.owed.push(row);
+    // A negative owed counter is a failed put-back: reported here, reset by the next claim.
+    else if (key.startsWith(OWED_PREFIX)) rowInt(row) > 0 ? snap.owed.push(row) : rowInt(row) < 0 && snap.owedBroken.push(row);
     else if (key.startsWith(DAY_PREFIX)) snap.dayXp.set(key.slice(DAY_PREFIX.length), Math.max(0, rowInt(row)));
     // A row left "paying" by a cut-off run is for an admin, not a reward the player can still claim.
     else if (key.startsWith(PENDING_PREFIX)) (String(row.value).includes('"state":"paying"') ? snap.stuck : snap.pending).push(row);
@@ -595,7 +596,7 @@ async function storeRules(ctx, season) {
   return { ...season, rules: undefined, rulesRow: true };
 }
 
-function newSeason(ctx, n, days) {
+function newSeason(ctx, n, days, ended) {
   const length = int(days, ctx.cfg.seasonLengthDays, 1, 365);
   const season = {
     id: `${n}-${ctx.nowMs.toString(36)}`,
@@ -604,8 +605,9 @@ function newSeason(ctx, n, days) {
     startMs: ctx.nowMs,
     endMs: ctx.nowMs + length * DAY_MS,
     // Fixed for the whole season: the row expiry and the claim window both follow this number. At most
-    // 5 season lengths, so seasons that follow each other never have more than MAX_ENDED windows open.
-    graceDays: Math.min(ctx.cfg.claimGraceDays, (MAX_ENDED - 1) * length),
+    // 5 season lengths. And this season may end any moment (seasonend): when MAX_ENDED older windows
+    // are open now, one more could only fit by closing an older one early, so it gets none instead.
+    graceDays: openWindows(ctx, ended) >= MAX_ENDED ? 0 : Math.min(ctx.cfg.claimGraceDays, (MAX_ENDED - 1) * length),
   };
   season.rules = packRules(ctx.cfg);
   return season;
@@ -626,31 +628,44 @@ export function graceSeasons(ctx, state) {
  * final standings). Ending a season early, or seasons shorter than the claim window, so never cuts off
  * an older season's claim window.
  */
-function keepEnded(ctx, ended) {
-  let list = ended.filter((s, i) => i === ended.length - 1 || ctx.nowMs < claimUntil(s));
-  if (list.length > MAX_ENDED) {
-    // Only reachable with seasons ended by hand or of mixed lengths: the admin command says so.
-    const dropped = list.slice(0, list.length - MAX_ENDED);
-    ctx.closedEarly = dropped.map((s) => s.name);
-    console.error(`season-pass: more than ${MAX_ENDED} ended seasons are inside their claim window, closing the oldest early: ${ctx.closedEarly.join(', ')}`);
-    list = list.slice(-MAX_ENDED);
-  }
-  return list;
+/** How many ended seasons can still be claimed right now. */
+function openWindows(ctx, ended) {
+  return ended.filter((s) => ctx.nowMs < claimUntil(s)).length;
 }
 
-/** The line an admin gets when a season change closed an older claim window early ('' when none). */
+function keepEnded(ctx, ended) {
+  const newest = ended[ended.length - 1];
+  let open = ended.filter((s) => ctx.nowMs < claimUntil(s));
+  if (open.length > MAX_ENDED) {
+    // newSeason() never lets this happen; only state written by an older version can get here.
+    const dropped = open.slice(0, open.length - MAX_ENDED);
+    ctx.closedEarly = dropped.map((s) => s.name);
+    console.error(`season-pass: more than ${MAX_ENDED} ended seasons are inside their claim window, closing the oldest early: ${ctx.closedEarly.join(', ')}`);
+    open = open.slice(-MAX_ENDED);
+  }
+  // The newest ended season always stays, for the final standings.
+  return newest && !open.includes(newest) ? [...open, newest] : open;
+}
+
+/** The line for a claim window that was closed early ('' when none). Shown to the admin and broadcast. */
 export function closedEarlyNote(ctx) {
   const names = ctx.closedEarly ?? [];
   if (names.length === 0) return '';
   return `Note: the claim window of ${names.join(', ')} was closed early. Only ${MAX_ENDED} ended seasons can be open for claims at once.`;
 }
 
+/** Tells the players when a season change closed an older claim window early (also from the cron). */
+export async function announceClosedEarly(ctx) {
+  if (closedEarlyNote(ctx)) await broadcast(ctx, closedEarlyNote(ctx));
+}
+
 /** Starts a season. Returns the season, or null when another writer changed the state first. */
 export async function startSeason(ctx, loaded, days) {
-  const season = newSeason(ctx, loaded.state.count + 1, days);
+  const kept = keepEnded(ctx, loaded.state.ended);
+  const season = newSeason(ctx, loaded.state.count + 1, days, kept);
   const won = await writeState(ctx, loaded, {
     current: season,
-    ended: keepEnded(ctx, loaded.state.ended),
+    ended: kept,
     stopped: false,
     count: season.n,
   });
@@ -664,10 +679,11 @@ export async function startSeason(ctx, loaded, days) {
  */
 export async function endSeason(ctx, loaded, { restart, stopped }) {
   const ended = { ...loaded.state.current, endedMs: ctx.nowMs };
-  const next = restart ? newSeason(ctx, loaded.state.count + 1) : null;
+  const kept = keepEnded(ctx, [...loaded.state.ended, ended]);
+  const next = restart ? newSeason(ctx, loaded.state.count + 1, undefined, kept) : null;
   const won = await writeState(ctx, loaded, {
     current: next,
-    ended: keepEnded(ctx, [...loaded.state.ended, ended]),
+    ended: kept,
     stopped: Boolean(stopped),
     count: next ? next.n : loaded.state.count,
   });
@@ -696,6 +712,9 @@ export async function announceStart(ctx, season) {
     ctx,
     `${season.name} has started! Play to earn XP and climb ${rulesOf(ctx, season).tierCount} reward tiers in ${days} day${days === 1 ? '' : 's'}. Type ${t.prefix}pass`,
   );
+  if (season.graceDays === 0 && ctx.cfg.claimGraceDays > 0) {
+    await broadcast(ctx, `${season.name} has no claim window after it ends: claim your rewards with ${t.prefix}passclaim before the season is over.`);
+  }
 }
 
 /** `standings` = ranking() of the season, read BEFORE the season was ended (the next season reuses the board). */
@@ -1173,29 +1192,66 @@ async function deliverPending(ctx, pog, rows, economy, out) {
 /**
  * Economy off: adds the currency of a claimed tier to the player's owed row of this season and track.
  * The row is an atomic counter that adds up and lives as long as the season's other rows (2 days past
- * its claim window).
+ * its claim window). Returns 'saved', 'unclear' (may be saved: never saved again) or 'refused'.
  */
 async function oweCurrency(ctx, season, playerId, track, amount, why, out) {
+  const key = `${OWED_PREFIX}${season.id}:${track}`;
+  let res;
   try {
-    const res = await increment(ctx, `${OWED_PREFIX}${season.id}:${track}`, amount, playerId, seasonExpiry(season));
-    out.owed += amount;
-    out.owedUntil = Math.min(out.owedUntil, Date.parse(res.row.expiresAt) || seasonExpiry(season));
-    console.log(`season-pass: economy off, ${amount} of ${why} saved for ${playerId}`);
+    res = await increment(ctx, key, amount, playerId, seasonExpiry(season));
   } catch (err) {
-    if (!wasRefused(err)) {
-      console.error(`season-pass: UNPAID? ${amount} of ${why} for ${playerId}: saving it gave no clear answer, check by hand: ${errText(err)}`);
+    if (wasRefused(err)) {
+      console.error(`season-pass: economy off, ${amount} of ${why} could not be saved for ${playerId}: ${errText(err)}`);
+      return 'refused';
+    }
+    console.error(`season-pass: UNPAID? ${amount} of ${why} for ${playerId}: saving it gave no clear answer, check ${key} by hand: ${errText(err)}`);
+    out.unclear++;
+    return 'unclear';
+  }
+  if (res.value < amount) {
+    // The counter was below 0 (a failed put-back): it must not eat this amount.
+    console.error(`season-pass: ${key} of ${playerId} was at ${res.value - amount}, reset so it holds ${amount}`);
+    await increment(ctx, key, amount - res.value, playerId).catch((err) =>
+      console.error(`season-pass: UNPAID? ${key} of ${playerId} could not be reset, ${amount - res.value} of ${why} missing: ${errText(err)}`),
+    );
+  }
+  out.owed += amount;
+  out.owedUntil = Math.min(out.owedUntil, Date.parse(res.row.expiresAt) || seasonExpiry(season));
+  console.log(`season-pass: economy off, ${amount} of ${why} saved for ${playerId}`);
+  return 'saved';
+}
+
+/** Puts a taken amount back on an owed counter. true only when it surely worked. */
+async function putBackOwed(ctx, row, amount, playerId, expiry, out) {
+  try {
+    await increment(ctx, row.key, amount, playerId, expiry);
+    return true;
+  } catch (err) {
+    if (wasRefused(err)) {
+      console.error(`season-pass: UNPAID ${amount} of ${row.key} for ${playerId}: taken off the counter, not paid, putting it back was refused: ${errText(err)}`);
+      out.lost++;
+    } else {
+      console.error(`season-pass: UNPAID? ${amount} of ${row.key} for ${playerId}: putting it back gave no clear answer. Check the value of ${row.key} before paying by hand: ${errText(err)}`);
       out.unclear++;
-    } else if (await savePending(ctx, playerId, { currency: amount }, why)) out.saved++;
-    else out.lost++;
+    }
+    return false;
   }
 }
 
 /**
- * Pays owed currency once the economy is on. The whole amount is taken off the counter first (atomic,
- * so two commands cannot both take it) and put back when Takaro clearly refused the payment.
+ * Pays owed currency once the economy is on. The whole amount is taken off the counter (atomic, so two
+ * commands cannot both take it) and moved into a saved-reward row marked "paying" before anything is
+ * paid. That row is removed after the payment; a run cut off in between leaves it behind, where
+ * deliverPending reports it (UNPAID?) instead of the amount vanishing. A refused payment turns the
+ * row into a normal saved reward.
  */
-async function payOwed(ctx, pog, rows, economy, out) {
-  for (const row of rows) {
+async function payOwed(ctx, pog, snap, economy, out) {
+  for (const row of snap.owedBroken) {
+    const value = rowInt(row);
+    console.error(`season-pass: ${row.key} of ${pog.playerId} is at ${value} (a put-back failed earlier), resetting it to 0`);
+    await increment(ctx, row.key, -value, pog.playerId).catch((err) => console.error(`season-pass: ${row.key} could not be reset: ${errText(err)}`));
+  }
+  for (const row of snap.owed) {
     const amount = rowInt(row);
     const expiry = Date.parse(row.expiresAt) || ctx.nowMs + PENDING_KEEP_MS;
     if (!economy) {
@@ -1207,35 +1263,68 @@ async function payOwed(ctx, pog, rows, economy, out) {
       out.left++;
       continue;
     }
+    console.log(`season-pass: taking ${amount} of ${row.key} to pay ${pog.playerId}`);
     let left;
     try {
       left = (await increment(ctx, row.key, -amount, pog.playerId, expiry)).value;
     } catch (err) {
       if (wasRefused(err)) out.retry++;
       else {
-        console.error(`season-pass: UNPAID? ${amount} of ${row.key} for ${pog.playerId}: taking it gave no clear answer, not paid, check by hand: ${errText(err)}`);
+        console.error(`season-pass: UNPAID? ${amount} of ${row.key} for ${pog.playerId}: taking it gave no clear answer, not paid. Check the value of ${row.key} before paying by hand: ${errText(err)}`);
         out.unclear++;
       }
       continue;
     }
-    const putBack = (why) =>
-      increment(ctx, row.key, amount, pog.playerId, expiry).catch((err) => {
-        console.error(`season-pass: UNPAID ${amount} of ${row.key} for ${pog.playerId} (${why}): could not put it back: ${errText(err)}`);
-        out.lost++;
-      });
     if (left < 0) {
       // Another command took it at the same moment.
-      await putBack('taken twice');
-      out.retry++;
+      if (await putBackOwed(ctx, row, amount, pog.playerId, expiry, out)) out.retry++;
       continue;
     }
-    console.log(`season-pass: paying ${amount} of ${row.key} to ${pog.playerId}`);
-    const paid = await payCurrency(ctx, pog.playerId, amount, `saved currency ${row.key}`);
-    if (paid === 'paid') out.currency += amount;
-    else if (paid === 'unclear') out.unclear++;
-    else {
-      await putBack('payment refused');
-      out.saved++;
+    const why = `saved currency ${row.key}`;
+    const key = `${PENDING_PREFIX}${ctx.nowMs}-${Math.random().toString(36).slice(2, 10)}`;
+    const expiresAt = new Date(expiry).toISOString();
+    let mark;
+    try {
+      mark = (
+        await takaro.variable.variableControllerCreate({
+          key,
+          value: JSON.stringify({ currency: amount, tries: 0, why, state: 'paying', at: ctx.nowMs }),
+          gameServerId: ctx.gameServerId,
+          moduleId: ctx.moduleId,
+          playerId: pog.playerId,
+          expiresAt,
+        })
+      ).data.data;
+    } catch (err) {
+      if (wasRefused(err)) {
+        // Nothing marked, nothing paid: back on the counter for the next try.
+        if (await putBackOwed(ctx, row, amount, pog.playerId, expiry, out)) out.retry++;
+      } else {
+        console.error(`season-pass: UNPAID? ${amount} of ${row.key} for ${pog.playerId}: taken off the counter, marking it gave no clear answer, not paid. Look for ${key}: ${errText(err)}`);
+        out.unclear++;
+      }
+      continue;
+    }
+    const paid = await payCurrency(ctx, pog.playerId, amount, why);
+    try {
+      if (paid === 'paid') {
+        out.currency += amount;
+        await takaro.variable.variableControllerDelete(mark.id);
+        console.log(`season-pass: paid ${amount} of ${row.key} to ${pog.playerId}`);
+      } else if (paid === 'unclear') {
+        // The row stays "paying": reported with every claim until an admin checked it.
+        out.unclear++;
+      } else {
+        await takaro.variable.variableControllerUpdate(mark.id, {
+          value: JSON.stringify({ currency: amount, tries: 1, why }),
+          version: mark.version,
+          expiresAt,
+        });
+        out.saved++;
+      }
+    } catch (err) {
+      console.error(`season-pass: ${key} of ${pog.playerId} could not be ${paid === 'paid' ? 'removed (it WAS paid)' : `turned into a saved reward (UNPAID ${amount})`}: ${errText(err)}`);
+      if (paid !== 'paid') out.unclear++;
     }
   }
 }
@@ -1296,7 +1385,20 @@ async function claimTrack(ctx, season, rules, pog, track, reached, claimedBefore
     // Logged before paying: a "paying" line without its "claimed" line is a run that was cut off.
     console.log(`season-pass: paying ${why} to ${pog.playerId}`);
     if (reward.currency > 0 && !economy) {
-      await oweCurrency(ctx, season, pog.playerId, track, reward.currency, why, out);
+      const owed = await oweCurrency(ctx, season, pog.playerId, track, reward.currency, why, out);
+      if (owed === 'refused' && !(await savePending(ctx, pog.playerId, { currency: reward.currency }, why))) {
+        // Nothing could be saved: hand the tier back so the currency is not lost, and stop this track.
+        try {
+          await increment(ctx, key, -1, pog.playerId);
+          console.error(`season-pass: ${why} handed back to ${pog.playerId}: its currency could not be saved while the economy is off`);
+          budget.left++;
+          out.notSaved++;
+          return;
+        } catch (err) {
+          console.error(`season-pass: UNPAID ${reward.currency} for ${pog.playerId}, season ${season.name} (${season.id}), tier ${tier} ${track === 'p' ? 'premium' : 'free'}: not saved and the tier could not be handed back: ${errText(err)}`);
+          out.lost++;
+        }
+      } else if (owed === 'refused') out.saved++;
     } else if (reward.currency > 0) {
       const paid = await payCurrency(ctx, pog.playerId, reward.currency, why);
       if (paid === 'paid') out.currency += reward.currency;
@@ -1323,11 +1425,11 @@ async function claimTrack(ctx, season, rules, pog, track, reached, claimedBefore
  * open (oldest first), then the running season. At most MAX_CLAIMS_PER_RUN per command.
  */
 export async function claimAll(ctx, state, pog) {
-  const out = { claimed: [], currency: 0, given: [], saved: 0, lost: 0, unclear: 0, retry: 0, economyOff: 0, owed: 0, owedUntil: Infinity, left: 0, locked: 0, seasons: 0 };
+  const out = { claimed: [], currency: 0, given: [], saved: 0, lost: 0, unclear: 0, retry: 0, economyOff: 0, owed: 0, owedUntil: Infinity, notSaved: 0, left: 0, locked: 0, seasons: 0 };
   const snap = await playerSnapshot(ctx, pog.playerId);
   const economy = await economyOn(ctx);
   await deliverPending(ctx, pog, [...snap.stuck, ...snap.pending], economy, out);
-  await payOwed(ctx, pog, snap.owed, economy, out);
+  await payOwed(ctx, pog, snap, economy, out);
 
   const seasons = [...graceSeasons(ctx, state), state.current].filter(Boolean);
   out.seasons = seasons.length;

@@ -60,6 +60,9 @@ async function main() {
   const today = cfg.dailyXpCap > 0 ? `Today: ${fmt(Math.min(cfg.dailyXpCap, snap.dayXp.get(`${season.id}:${dayKey(ctx)}`) ?? 0))}/${fmt(cfg.dailyXpCap)} XP. ` : '';
   await pmTo(ctx, pog.gameId, `${today}Premium pass: ${premium ? 'active' : 'not active'}. Rewards: ${t.prefix}passrewards`);
 
+  if (season.graceDays === 0 && cfg.claimGraceDays > 0) {
+    await pmTo(ctx, pog.gameId, `This season has no claim window: claim with ${t.prefix}passclaim before it ends.`);
+  }
   if (open > 0) {
     await pmTo(ctx, pog.gameId, `Rewards to claim: ${open}. Type ${t.prefix}passclaim`);
   } else if (locked > 0) {

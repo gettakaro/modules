@@ -15,10 +15,10 @@ It works on a fresh install with currency rewards only. Everything game specific
 - **No season running**: no XP is counted and players are told so.
 - **After the end**: rewards a player reached can still be claimed for `Claim window after a season` days (default 7).
   Up to 6 ended seasons can be inside their claim window at once: `passclaim` pays all of them, oldest first.
-  **Rule:** a season's claim window is never longer than 5 times its own length (a 1-day season gets at most 5
-  days), so seasons that follow each other always fit; the end-of-season message shows the real number of days.
-  Only ending and starting seasons by hand faster than that can close the oldest window early: `seasonend` /
-  `seasonstart` then tell the admin which season it was.
+  **Rule:** the window is fixed when the season starts and is never longer than 5 times the season's length (a
+  1-day season gets at most 5 days). If 6 ended seasons are still open at that moment, the new season gets **no**
+  claim window: the start broadcast and `pass` tell players to claim before it ends. An older season is never
+  closed inside its announced window.
 - **A season keeps its own rules**: XP per tier, the number of tiers, the reward table and the claim window are
   copied into the season when it starts. Changing those settings applies from the **next** season, so an ended
   season never pays by new numbers and its claim window never moves. (A very big reward table is kept in its own
@@ -89,7 +89,9 @@ It works on a fresh install with currency rewards only. Everything game specific
 - Economy switched off: the tier is still claimed and its items are given. Its currency is added to one saved
   amount per player, season and track (`sp_owed:*`, one row that adds up) and paid by the first `passclaim` after
   the economy is on again. The player is told the amount and how long it is kept: until 2 days after that
-  season's claim window, then it is gone.
+  season's claim window, then it is gone. When it is paid, the amount is first moved into a saved reward marked
+  "paying", so a run that stops in between leaves a row the next claim reports (`UNPAID?`). If the amount cannot
+  be saved at all, the tier is handed back and the player is told to try again.
 - XP and the daily limit are atomic counters: a kill and the playtime cron at the same moment lose nothing.
 - Admin log lines to search for: `UNPAID` (a reward that could not be delivered or saved), `UNPAID?` (check by hand)
   and `UNCLEAR`.

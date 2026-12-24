@@ -1564,7 +1564,7 @@ const tests = [
   }),
   createModuleTest({
     ...base,
-    name: 'economy on again but the payment is refused: the saved amount goes back into its row and is paid later',
+    name: 'economy on again but the payment is refused: the amount becomes a normal saved reward (same expiry) and is paid later',
     userConfig: SMALL,
     permissions: [],
     setup: function () {
@@ -1575,11 +1575,13 @@ const tests = [
     test: async function () {
       ok(await this.runCommand('passclaim'));
       expect(this.pms()).to.deep.equal(['1 reward could not be delivered now and is saved for you. Type /passclaim again later.']);
-      const row = rowsLike(this, 'sp_owed:')[0]!;
-      expect([row.value, row.expiresAt]).to.deep.equal(['30', new Date(NOW_MS + 9 * DAY).toISOString()]);
+      expect(rowsLike(this, 'sp_owed:')[0]!.value).to.equal('0');
+      expect(pending(this)).to.deep.equal([{ currency: 30, tries: 1, why: `saved currency sp_owed:${SID}:f` }]);
+      expect(rowsLike(this, 'sp_pending:')[0]!.expiresAt).to.equal(new Date(NOW_MS + 9 * DAY).toISOString());
       ok(await this.runCommand('passclaim'));
       expect(balance(this)).to.equal(30);
-      expect(rowsLike(this, 'sp_owed:')[0]!.value).to.equal('0');
+      expect(pending(this)).to.deep.equal([]);
+      expect(this.variables.versionlessUpdates).to.equal(0);
     },
   }),
 
@@ -1623,11 +1625,214 @@ const tests = [
         'Season 7 ended. Start the next season with /seasonstart',
         'Note: the claim window of Season 1 was closed early. Only 6 ended seasons can be open for claims at once.',
       ]);
+      // The players are told too, not only the admin.
+      expect(broadcasts(this)).to.include('Note: the claim window of Season 1 was closed early. Only 6 ended seasons can be open for claims at once.');
       expect(state(this).ended.map((s: Season) => s.n)).to.deep.equal([2, 3, 4, 5, 6, 7]);
       expect(JSON.stringify(r.logs)).to.include('closing the oldest early: Season 1');
     },
   }),
+  createModuleTest({
+    ...base,
+    name: 'saved currency being paid when the run stops: the amount sits in a "paying" row, is reported and never paid twice',
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      this.variables.insert({ key: `sp_owed:${SID}:f`, value: '30', playerId: this.player.id, expiresAt: new Date(NOW_MS + 9 * DAY).toISOString(), ...scope(this) });
+      // No answer from the payment: for the module this is the same as being cut off right after it.
+      addCurrency(this).onFirstCall().rejects(timeout());
+    },
+    test: async function () {
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()).to.deep.equal(['Some rewards may not have arrived. Please ask an admin.']);
+      expect(rowsLike(this, 'sp_owed:')[0]!.value).to.equal('0');
+      const row = rowsLike(this, 'sp_pending:')[0]!;
+      expect(JSON.parse(row.value)).to.include({ currency: 30, state: 'paying' });
+      expect(row.expiresAt).to.equal(new Date(NOW_MS + 9 * DAY).toISOString());
+      const again = await this.runCommand('passclaim');
+      ok(again);
+      expect(JSON.stringify(again.logs)).to.include('UNPAID? saved reward sp_pending:');
+      expect(addCurrency(this).callCount).to.equal(1);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'saved currency: paid through a marked row that is removed after, with a closing log line; not started late in the run',
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      this.variables.insert({ key: `sp_owed:${SID}:f`, value: '30', playerId: this.player.id, expiresAt: new Date(NOW_MS + 9 * DAY).toISOString(), ...scope(this) });
+    },
+    test: async function () {
+      // The run is already 16 s old when it gets to the saved currency: it is left for the next command.
+      const settings = (late: boolean) =>
+        this.client.stubs.settings.settingsControllerGetOne!.callsFake(async (key: string) => {
+          if (late) setClock(this, NOW_MS + 16000);
+          return { data: { data: { key, value: (ECONOMY_ON as Record<string, string>)[key] } } } as any;
+        });
+      settings(true);
+      ok(await this.runCommand('passclaim'));
+      expect(this.pms()).to.deep.equal(['1 more reward to claim: type /passclaim again.']);
+      expect(rowsLike(this, 'sp_owed:')[0]!.value).to.equal('30');
+      setClock(this, NOW_MS);
+      settings(false);
+      // The mark exists while the payment runs.
+      let during: unknown[] = [];
+      const pay = addCurrency(this);
+      const ledger = this.currency;
+      pay.callsFake(async (_gs: string, playerId: string, body: any) => {
+        during = pending(this);
+        (ledger as any).add?.(playerId, body.currency);
+        return { data: { data: {} } } as any;
+      });
+      const r = await this.runCommand('passclaim');
+      ok(r);
+      expect(during).to.have.length(1);
+      expect(during[0]).to.include({ currency: 30, state: 'paying' });
+      expect(pending(this)).to.deep.equal([]);
+      expect(this.pms()[1]).to.equal('Saved rewards delivered: 30 coins.');
+      expect(JSON.stringify(r.logs)).to.include(`paid 30 of sp_owed:${SID}:f`);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'saved currency: an unclear put-back is not called "saved"; the negative counter is reported and reset',
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      this.variables.insert({ key: `sp_owed:${SID}:f`, value: '30', playerId: this.player.id, expiresAt: new Date(NOW_MS + 9 * DAY).toISOString(), ...scope(this) });
+      const store = this.variables;
+      let calls = 0;
+      this.client.stubs.variable.variableControllerIncrement!.callsFake(async (input: any) => {
+        if (input.key.startsWith('sp_owed:') && ++calls <= 2) {
+          // 1st call: another command took the amount at the same moment. 2nd call: the put-back times out.
+          if (calls === 2) throw timeout();
+          store.increment(input, NOW);
+        }
+        return { data: { data: { ...store.increment(input, NOW) } } } as any;
+      });
+    },
+    test: async function () {
+      const r = await this.runCommand('passclaim');
+      ok(r);
+      expect(this.pms()).to.deep.equal(['Some rewards may not have arrived. Please ask an admin.']);
+      expect(JSON.stringify(r.logs)).to.include(`Check the value of sp_owed:${SID}:f before paying by hand`);
+      expect(addCurrency(this).callCount).to.equal(0);
+      expect(rowsLike(this, 'sp_owed:')[0]!.value).to.equal('-30');
+      // The next claim reports the broken counter and sets it back to 0, so it cannot eat a later amount.
+      const next = await this.runCommand('passclaim');
+      expect(JSON.stringify(next.logs)).to.include(`sp_owed:${SID}:f of ${this.player.id} is at -30`);
+      expect(rowsLike(this, 'sp_owed:')[0]!.value).to.equal('0');
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'economy off and the currency cannot be saved at all: the tier is handed back, the player is told, nothing is lost',
+    settings: ECONOMY_OFF,
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      seedXp(this, this.player.id, 200);
+      const store = this.variables;
+      this.client.stubs.variable.variableControllerIncrement!.callsFake(async (input: any) => {
+        if (input.key.startsWith('sp_owed:')) throw refused();
+        return { data: { data: { ...store.increment(input, NOW) } } } as any;
+      });
+      this.client.stubs.variable.variableControllerCreate!.rejects(refused());
+    },
+    test: async function () {
+      const r = await this.runCommand('passclaim');
+      ok(r);
+      expect(this.pms()).to.deep.equal([
+        'The economy is off and your coins could not be saved right now, so that tier was not claimed. Nothing is lost: try /passclaim again later.',
+      ]);
+      expect(claimed(this, this.player.id, 'f')).to.equal(0);
+      expect(JSON.stringify(r.logs)).to.include('Season 1 tier 1 free handed back');
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'economy off, nothing saved and the hand-back fails too: logged as UNPAID with player, season, tier and amount',
+    settings: ECONOMY_OFF,
+    userConfig: SMALL,
+    permissions: [],
+    setup: function () {
+      seedState(this);
+      seedXp(this, this.player.id, 100);
+      const store = this.variables;
+      this.client.stubs.variable.variableControllerIncrement!.callsFake(async (input: any) => {
+        if (input.key.startsWith('sp_owed:') || input.amount < 0) throw refused();
+        return { data: { data: { ...store.increment(input, NOW) } } } as any;
+      });
+      this.client.stubs.variable.variableControllerCreate!.rejects(refused());
+    },
+    test: async function () {
+      const r = await this.runCommand('passclaim');
+      ok(r);
+      expect(this.pms()).to.include('Some rewards may not have arrived. Please ask an admin.');
+      expect(JSON.stringify(r.logs)).to.include(`UNPAID 10 for ${this.player.id}, season Season 1 (${SID}), tier 1 free`);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'a season that starts while 6 claim windows are open gets none (players are told) and never pushes an older season out',
+    userConfig: SMALL,
+    permissions: [{ permission: 'SEASON_PASS_MANAGE' }],
+    setup: function () {
+      seedState(this, { current: null, stopped: true, ended: Array.from({ length: 6 }, (_, i) =>
+          season({ id: `${i + 1}-x`, n: i + 1, name: `Season ${i + 1}`, endMs: NOW_MS - DAY, endedMs: NOW_MS - (6 - i) * 3600000, graceDays: 7 }),
+        ), count: 6 });
+    },
+    test: async function () {
+      ok(await this.runCommand('seasonstart'));
+      expect(state(this).current.graceDays).to.equal(0);
+      expect(broadcasts(this)).to.deep.equal([
+        'Season 7 has started! Play to earn XP and climb 5 reward tiers in 30 days. Type /pass',
+        'Season 7 has no claim window after it ends: claim your rewards with /passclaim before the season is over.',
+      ]);
+      expect(this.pms()[1]).to.equal('Note: this season has no claim window, because 6 ended seasons are still open for claims.');
+      ok(await this.runCommand('pass'));
+      expect(this.pms()).to.include('This season has no claim window: claim with /passclaim before it ends.');
+      // Ended right away: all six older windows stay open, nothing is closed early.
+      ok(await this.runCommand('seasonend'));
+      expect(state(this).ended.map((s: Season) => s.n)).to.deep.equal([1, 2, 3, 4, 5, 6, 7]);
+      expect(broadcasts(this).join(' ')).to.not.include('closed early');
+      expect(broadcasts(this).join(' ')).to.not.include('Unclaimed rewards of Season 7');
+      // With a free slot the next season gets its normal window again.
+      setClock(this, NOW_MS + 8 * DAY);
+      ok(await this.runCommand('seasonstart'));
+      expect(state(this).current.graceDays).to.equal(7);
+    },
+  }),
+
+  createModuleTest({
+    ...base,
+    name: 'cron rollover: an auto-started season also gets no window when 6 are open, and a window closed early (old data) is broadcast',
+    userConfig: { ...SMALL, autoRestart: true },
+    setup: function () {
+      seedState(this, { current: season({ id: '7-g', n: 7, name: 'Season 7', endMs: NOW_MS - 1000, graceDays: 7 }), ended: Array.from({ length: 6 }, (_, i) =>
+          season({ id: `${i + 1}-x`, n: i + 1, name: `Season ${i + 1}`, endMs: NOW_MS - DAY, endedMs: NOW_MS - (6 - i) * 3600000, graceDays: 7 }),
+        ), count: 7 });
+    },
+    test: async function () {
+      ok(await this.runCronJob('tick'));
+      const s = state(this);
+      expect(s.ended.map((e: Season) => e.n)).to.deep.equal([2, 3, 4, 5, 6, 7]);
+      expect(s.current.graceDays).to.equal(0);
+      expect(broadcasts(this)).to.include('Note: the claim window of Season 1 was closed early. Only 6 ended seasons can be open for claims at once.');
+      expect(broadcasts(this)).to.include('Season 8 has no claim window after it ends: claim your rewards with /passclaim before the season is over.');
+    },
+  }),
 ];
+
 
 
 

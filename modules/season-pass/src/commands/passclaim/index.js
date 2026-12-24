@@ -27,6 +27,7 @@ async function main() {
   if (out.saved > 0) lines.push(`${out.saved} reward${out.saved === 1 ? '' : 's'} could not be delivered now and ${out.saved === 1 ? 'is' : 'are'} saved for you. Type ${t.prefix}passclaim again later.`);
   if (out.retry > 0) lines.push('Claiming did not work right now. Nothing was lost: try again in a moment.');
   if (out.unclear > 0 || out.lost > 0) lines.push('Some rewards may not have arrived. Please ask an admin.');
+  if (out.notSaved > 0) lines.push(`The economy is off and your ${t.currency} could not be saved right now, so that tier was not claimed. Nothing is lost: try ${t.prefix}passclaim again later.`);
   if (out.owed > 0) {
     lines.push(`${fmt(out.owed)} ${t.currency} are saved for you: the economy is off on this server. Type ${t.prefix}passclaim once it is on again (kept for ${formatDuration(out.owedUntil - ctx.nowMs)}).`);
   }

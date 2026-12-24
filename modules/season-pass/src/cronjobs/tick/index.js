@@ -1,5 +1,5 @@
 import { data } from '@takaro/helpers';
-import { createContext, loadState, startSeason, endSeason, announceStart, announceEnd, ranking, takeTick, onlinePogs, grantXp, dailyLogin } from './sp-helpers.js';
+import { createContext, loadState, startSeason, endSeason, announceStart, announceEnd, announceClosedEarly, ranking, takeTick, onlinePogs, grantXp, dailyLogin } from './sp-helpers.js';
 
 const BATCH = 8;
 // A run may take 30 s: stop handing out playtime well before that.
@@ -15,12 +15,14 @@ async function rollSeason(ctx) {
     const res = await endSeason(ctx, loaded, { restart: ctx.cfg.autoRestart, stopped: false });
     if (!res) return (await loadState(ctx)).state.current;
     await announceEnd(ctx, res.ended, standings);
+    await announceClosedEarly(ctx);
     if (res.next) await announceStart(ctx, res.next);
     return res.next;
   }
   if (!current && !stopped && ctx.cfg.autoRestart) {
     const season = await startSeason(ctx, loaded);
     if (!season) return (await loadState(ctx)).state.current;
+    await announceClosedEarly(ctx);
     await announceStart(ctx, season);
     return season;
   }
