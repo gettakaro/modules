@@ -92,10 +92,18 @@ const STATS_WRITE_ATTEMPTS = 12;
  */
 export async function updatePlayerStats(gameServerId, moduleId, playerId, mutate) {
   for (let attempt = 1; attempt <= STATS_WRITE_ATTEMPTS; attempt++) {
-    const row = await findVariable(gameServerId, moduleId, STATS_KEY, playerId);
-    const stats = parseStats(row, playerId);
-    if (mutate(stats, Boolean(row)) === false) return null;
-    const value = JSON.stringify(stats);
+    let row;
+    let stats;
+    let value;
+    try {
+      row = await findVariable(gameServerId, moduleId, STATS_KEY, playerId);
+      stats = parseStats(row, playerId);
+      if (mutate(stats, Boolean(row)) === false) return null;
+      value = JSON.stringify(stats);
+    } catch (err) {
+      // Nothing was sent to be stored yet.
+      throw notSaved(err);
+    }
     try {
       if (row) {
         await takaro.variable.variableControllerUpdate(row.id, { value, version: row.version });
@@ -109,19 +117,26 @@ export async function updatePlayerStats(gameServerId, moduleId, playerId, mutate
       if (status !== 409 && status !== 404) throw err;
     }
   }
-  const busy = new Error(`stats of player ${playerId} changed ${STATS_WRITE_ATTEMPTS} times in a row, not saved`);
-  busy.notSaved = true;
-  throw busy;
+  throw notSaved(new Error(`stats of player ${playerId} changed ${STATS_WRITE_ATTEMPTS} times in a row, not saved`));
 }
 
+function notSaved(err) {
+  const error = err instanceof Error ? err : new Error(String(err));
+  error.notSaved = true;
+  return error;
+}
+
+// Answers Takaro gives before it writes anything: bad request, not allowed, invalid, rate limited.
+const REFUSED_BEFORE_WRITE = [400, 401, 403, 422, 429];
+
 /**
- * True when a failed updatePlayerStats certainly stored nothing: its retries ran out, or Takaro refused
- * the request (4xx). After a 5xx or no answer at all the write may have been stored.
+ * True when a failed updatePlayerStats certainly stored nothing: the read failed, its retries ran out,
+ * or Takaro refused the write before doing it. After any other answer (5xx, 408, 499) or no answer at
+ * all, the write may have been stored.
  */
 export function wasNotSaved(err) {
   if (err && err.notSaved) return true;
-  const status = httpStatus(err);
-  return status !== null && status >= 400 && status < 500;
+  return REFUSED_BEFORE_WRITE.includes(httpStatus(err));
 }
 
 export async function getAllPlayerStats(gameServerId, moduleId) {
@@ -394,20 +409,38 @@ function wholeNumber(value) {
  */
 export async function bookDeath(gameServerId, moduleId, playerId, config, eventData) {
   const eventTime = eventData && eventData.timestamp ? Date.parse(eventData.timestamp) : NaN;
+  // Marks the record this handler writes, so an unclear answer to the save can be checked afterwards.
+  const deathId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let endedStreak = 0;
-  const stats = await updatePlayerStats(gameServerId, moduleId, playerId, (s) => {
-    const lastDeath = s.lastDeathTs ? Date.parse(s.lastDeathTs) : NaN;
-    if (Number.isFinite(eventTime) && Number.isFinite(lastDeath) && Math.abs(eventTime - lastDeath) < DEATH_REPEAT_MS) return false;
-    s.deaths += 1;
-    s.points = Math.max(0, s.points - config.deathPenalty);
-    endedStreak = 0;
-    if (config.streakResetOnDeath) {
-      endedStreak = wholeNumber(s.currentStreak);
-      s.currentStreak = 0;
+  let stats;
+  try {
+    stats = await updatePlayerStats(gameServerId, moduleId, playerId, (s) => {
+      const lastDeath = s.lastDeathTs ? Date.parse(s.lastDeathTs) : NaN;
+      if (Number.isFinite(eventTime) && Number.isFinite(lastDeath) && Math.abs(eventTime - lastDeath) < DEATH_REPEAT_MS) return false;
+      s.deaths += 1;
+      s.points = Math.max(0, s.points - config.deathPenalty);
+      endedStreak = 0;
+      if (config.streakResetOnDeath) {
+        endedStreak = wholeNumber(s.currentStreak);
+        s.currentStreak = 0;
+      }
+      if (Number.isFinite(eventTime)) s.lastDeathTs = new Date(eventTime).toISOString();
+      s.lastDeathId = deathId;
+      return true;
+    });
+  } catch (err) {
+    if (wasNotSaved(err)) throw err;
+    // No clear answer (server error, timeout): the record tells whether this save went through.
+    let stored = null;
+    try {
+      stored = await getPlayerStats(gameServerId, moduleId, playerId);
+    } catch (readErr) {
+      console.error(`kill-tracker: could not check whether the death of ${playerId} was saved: ${readErr}`);
     }
-    if (Number.isFinite(eventTime)) s.lastDeathTs = new Date(eventTime).toISOString();
-    return true;
-  });
+    if (!stored || stored.lastDeathId !== deathId) throw notSaved(err);
+    console.log(`kill-tracker: the save of the death of ${playerId} answered with an error but was stored: ${err}`);
+    stats = stored;
+  }
   return stats ? { stats, endedStreak } : null;
 }
 
@@ -460,38 +493,35 @@ const cooldownKey = (victimPlayerId) => `kt_sd:${victimPlayerId}`;
 /**
  * The killer's cooldown on this victim, claimed atomically. Call it only for a death that really ended a
  * streak (bookDeath), so a kill that ends no streak never uses up the cooldown.
- * Returns 'free' (claimed), 'none' (no cooldown configured) or 'blocked' (this killer already ended a
- * streak of this victim inside the cooldown).
+ * Returns { state, rowId }: state 'free' (claimed; rowId is the claimed row), 'none' (no cooldown
+ * configured) or 'blocked' (this killer already ended a streak of this victim inside the cooldown).
  */
 export async function claimShutdownCooldown(gameServerId, moduleId, killerPlayerId, victimPlayerId, config) {
   const cooldownMs = config.shutdownCooldownMinutes * 60 * 1000;
-  if (!(cooldownMs > 0)) return 'none';
+  if (!(cooldownMs > 0)) return { state: 'none', rowId: null };
   const key = cooldownKey(victimPlayerId);
   let row = await incrementVariable(gameServerId, moduleId, killerPlayerId, key, 1, cooldownMs);
-  // A cooldown row always starts at 1 and always ends by itself. A row below 1, or a counted row without
-  // an end, is broken (it would block this pair forever): remove it and claim again.
-  let broken = Number(row.value) < 1;
-  if (!broken && Number(row.value) > 1) {
-    const stored = await findVariable(gameServerId, moduleId, key, killerPlayerId);
-    broken = Boolean(stored) && !stored.expiresAt;
-  }
-  if (broken) {
+  // A cooldown row always starts at 1 and always ends by itself. A row below 1, or any row without an
+  // end (also one that now reads 1), is broken: it would block this pair forever or never block it.
+  // Remove it and claim again with an end.
+  const stored = await findVariable(gameServerId, moduleId, key, killerPlayerId);
+  if (Number(row.value) < 1 || (stored && !stored.expiresAt)) {
     console.log(`kill-tracker: broken shutdown cooldown row of ${killerPlayerId} on ${victimPlayerId} (value ${row.value}), replaced`);
     await takaro.variable.variableControllerDelete(row.id);
     row = await incrementVariable(gameServerId, moduleId, killerPlayerId, key, 1, cooldownMs);
   }
-  if (Number(row.value) === 1) return 'free';
+  if (Number(row.value) === 1) return { state: 'free', rowId: row.id };
   console.log(`kill-tracker: shutdown of ${victimPlayerId} by ${killerPlayerId} is inside the cooldown, no bonus`);
-  return 'blocked';
+  return { state: 'blocked', rowId: null };
 }
 
-/** Gives a claimed cooldown back (the row is deleted) when the shutdown it was claimed for was not booked. */
-export async function releaseShutdownCooldown(gameServerId, moduleId, killerPlayerId, victimPlayerId) {
+/** Gives a claimed cooldown back when the shutdown it was claimed for was not booked: deletes the claimed row, and only that row. */
+export async function releaseShutdownCooldown(rowId) {
   try {
-    const row = await findVariable(gameServerId, moduleId, cooldownKey(victimPlayerId), killerPlayerId);
-    if (row) await takaro.variable.variableControllerDelete(row.id);
+    await takaro.variable.variableControllerDelete(rowId);
   } catch (err) {
-    console.error(`kill-tracker: could not give back the shutdown cooldown of ${killerPlayerId} on ${victimPlayerId}: ${err}`);
+    // 404: the row is already gone.
+    if (httpStatus(err) !== 404) console.error(`kill-tracker: could not give back shutdown cooldown row ${rowId}: ${err}`);
   }
 }
 

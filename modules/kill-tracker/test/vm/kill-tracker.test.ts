@@ -504,25 +504,77 @@ const tests = [
     },
   }),
 
+  ...[502, 408].map((status) =>
+    createModuleTest({
+      name: `shutdown: after an unclear answer (${status}) the kill may have been saved, so the cooldown is kept`,
+      module: MODULE,
+      now: NOW,
+      userConfig: { awardCurrency: true, ...SHUTDOWN, shutdownCooldownMinutes: 30 },
+      player: { name: 'Victim' },
+      otherPlayers: [{ name: 'Killer' }],
+      setup: function () {
+        this.client.stubs.variable.variableControllerCreate!.rejects(new Error(`Request failed with status code ${status}`));
+      },
+      test: async function () {
+        const killer = this.otherPlayers[0]!;
+        this.variables.insert({ key: 'kt_stats', value: JSON.stringify({ kills: 6, points: 100, currentStreak: 6, bestStreak: 6 }), gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: this.player.id });
+
+        const result = await death(this, killer);
+        expect(result.success).to.be.false;
+        expect(rowOf(this, `kt_sd:${this.player.id}`, killer.player.id)!.value).to.equal('1');
+        expect(this.currency.balanceOf(killer.player.id)).to.equal(0);
+        expect(broadcasts(this)).to.deep.equal([]);
+      },
+    }),
+  ),
+
   createModuleTest({
-    name: 'shutdown: after a server error (5xx) the kill may have been saved, so the cooldown is kept',
+    name: 'shutdown: a failed read of the killer record is a certain "not saved": the cooldown is given back',
+    module: MODULE,
+    now: NOW,
+    userConfig: { awardCurrency: true, ...SHUTDOWN, shutdownCooldownMinutes: 30 },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }],
+    test: async function () {
+      const killer = this.otherPlayers[0]!;
+      seedStats(this, this.player.id, { kills: 6, points: 100, currentStreak: 6, bestStreak: 6 });
+      // Variable reads of this death: 1 victim record, 2 cooldown row, 3 killer record.
+      this.client.stubs.variable.variableControllerSearch!.onThirdCall().rejects(new Error('Request failed with status code 503'));
+
+      const result = await death(this, killer);
+      expect(result.success).to.be.false;
+      expect(statsOf(this, killer.player.id)).to.equal(null);
+      expect(rowOf(this, `kt_sd:${this.player.id}`, killer.player.id)).to.equal(undefined);
+    },
+  }),
+
+  createModuleTest({
+    name: 'shutdown: the give-back deletes the row this handler claimed, never a newer one',
     module: MODULE,
     now: NOW,
     userConfig: { awardCurrency: true, ...SHUTDOWN, shutdownCooldownMinutes: 30 },
     player: { name: 'Victim' },
     otherPlayers: [{ name: 'Killer' }],
     setup: function () {
-      this.client.stubs.variable.variableControllerCreate!.rejects(new Error('Request failed with status code 502'));
+      this.client.stubs.variable.variableControllerCreate!.rejects(new Error('Request failed with status code 400'));
     },
     test: async function () {
       const killer = this.otherPlayers[0]!;
+      const key = `kt_sd:${this.player.id}`;
       this.variables.insert({ key: 'kt_stats', value: JSON.stringify({ kills: 6, points: 100, currentStreak: 6, bestStreak: 6 }), gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: this.player.id });
+      // While the kill is being booked, the claimed row runs out and another handler claims a new one.
+      let newer = '';
+      interleave(this, (keys) => {
+        const claimed = rowOf(this, key, killer.player.id);
+        if (!keys.includes('kt_stats') || !claimed || newer) return;
+        this.variables.delete(claimed.id, NOW);
+        newer = this.variables.insert({ key, value: '1', expiresAt: new Date(NOW.getTime() + 60_000).toISOString(), gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: killer.player.id }).id;
+      });
 
       const result = await death(this, killer);
       expect(result.success).to.be.false;
-      expect(rowOf(this, `kt_sd:${this.player.id}`, killer.player.id)!.value).to.equal('1');
-      expect(this.currency.balanceOf(killer.player.id)).to.equal(0);
-      expect(broadcasts(this)).to.deep.equal([]);
+      expect(newer).to.not.equal('');
+      expect(rowOf(this, key, killer.player.id)?.id).to.equal(newer);
     },
   }),
 
@@ -557,7 +609,58 @@ const tests = [
   }),
 
   createModuleTest({
-    name: 'a death that cannot be saved credits nobody; delivered again it is handled once, as a whole',
+    name: 'shutdown: a cooldown row at 0 without an end pays once, then the cooldown holds',
+    module: MODULE,
+    now: NOW,
+    userConfig: { ...SHUTDOWN, shutdownCooldownMinutes: 30 },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }],
+    test: async function () {
+      const killer = this.otherPlayers[0]!;
+      const key = `kt_sd:${this.player.id}`;
+      const streak = () => seedStats(this, this.player.id, { kills: 6, pvpKills: 6, mobKills: 0, deaths: 0, points: 100, currentStreak: 6, bestStreak: 6 });
+      this.variables.insert({ key, value: '0', gameServerId: this.gameServerId, moduleId: this.moduleId, playerId: killer.player.id });
+
+      streak();
+      ok(await death(this, killer));
+      expect(statsOf(this, killer.player.id)!.points).to.equal(10 + 80);
+      expect(rowOf(this, key, killer.player.id)!.expiresAt, 'the cooldown ends by itself').to.be.a('string');
+      streak();
+      ok(await death(this, killer));
+      expect(statsOf(this, killer.player.id)!.points).to.equal(10 + 80 + 10);
+      expect(broadcasts(this)).to.have.length(1);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a death that certainly was not saved still gives the killer the plain kill, without the shutdown bonus',
+    module: MODULE,
+    now: NOW,
+    userConfig: { awardCurrency: true, killBroadcast: true, ...SHUTDOWN },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }],
+    test: async function () {
+      const killer = this.otherPlayers[0]!;
+      seedStats(this, this.player.id, { kills: 7, pvpKills: 7, mobKills: 0, deaths: 0, points: 70, currentStreak: 7, bestStreak: 7 });
+      this.client.stubs.variable.variableControllerUpdate!.onFirstCall().rejects(new Error('Request failed with status code 400'));
+
+      const result = await death(this, killer);
+      ok(result);
+      expect(logsOf(result)).to.match(/was not saved/);
+      expect(statsOf(this, this.player.id)).to.include({ deaths: 0, points: 70, currentStreak: 7 });
+      expect(statsOf(this, killer.player.id)).to.include({ kills: 1, pvpKills: 1, points: 10, currentStreak: 1 });
+      expect(this.currency.balanceOf(killer.player.id)).to.equal(10);
+      expect(broadcasts(this)).to.deep.equal(['Killer eliminated Victim in PvP! (+10 points)']);
+      expect(keysOf(this, killer.player.id)).to.deep.equal(['kt_stats']);
+
+      // The streak was not reset, so it can still be shut down by the next death.
+      ok(await death(this, killer));
+      expect(statsOf(this, killer.player.id)!.points).to.equal(10 + 10 + 80);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a death save with an unclear answer that was stored: the death counts and the shutdown is paid',
     module: MODULE,
     now: NOW,
     userConfig: { awardCurrency: true, ...SHUTDOWN },
@@ -566,24 +669,39 @@ const tests = [
     test: async function () {
       const killer = this.otherPlayers[0]!;
       seedStats(this, this.player.id, { kills: 7, pvpKills: 7, mobKills: 0, deaths: 0, points: 70, currentStreak: 7, bestStreak: 7 });
-      const time = Date.parse(ts());
-      const update = this.client.stubs.variable.variableControllerUpdate!;
-      update.onFirstCall().rejects(new Error('Request failed with status code 503'));
+      // The write is stored, but the answer is a gateway error.
+      this.client.stubs.variable.variableControllerUpdate!.onFirstCall().callsFake(async (id?: unknown, input?: unknown) => {
+        this.variables.update(id as string, input as never, NOW);
+        throw new Error('Request failed with status code 502');
+      });
 
-      const failed = await deathAt(this, time, killer);
-      expect(failed.success).to.be.false;
-      expect(logsOf(failed)).to.match(/nothing counted or paid/);
-      expect(statsOf(this, this.player.id)).to.include({ deaths: 0, currentStreak: 7 });
-      expect(statsOf(this, killer.player.id)).to.equal(null);
-      expect(this.currency.balanceOf(killer.player.id)).to.equal(0);
-
-      // The redelivery, and then one more copy of it.
-      ok(await deathAt(this, time, killer));
-      ok(await deathAt(this, time, killer));
-      expect(statsOf(this, this.player.id)).to.include({ deaths: 1, currentStreak: 0 });
+      const result = await death(this, killer);
+      ok(result);
+      expect(logsOf(result)).to.match(/answered with an error but was stored/);
+      expect(statsOf(this, this.player.id)).to.include({ deaths: 1, points: 65, currentStreak: 0 });
       expect(statsOf(this, killer.player.id)).to.include({ pvpKills: 1, points: 90 });
       expect(this.currency.balanceOf(killer.player.id)).to.equal(90);
-      expect(broadcasts(this)).to.have.length(1);
+      expect(broadcasts(this)).to.deep.equal(["Killer ended Victim's 7-kill streak (+80 points and 80 test coin)"]);
+    },
+  }),
+
+  createModuleTest({
+    name: 'a death save with an unclear answer that was not stored: plain kill only, the streak stays',
+    module: MODULE,
+    now: NOW,
+    userConfig: { awardCurrency: true, ...SHUTDOWN },
+    player: { name: 'Victim' },
+    otherPlayers: [{ name: 'Killer' }],
+    test: async function () {
+      const killer = this.otherPlayers[0]!;
+      seedStats(this, this.player.id, { kills: 7, pvpKills: 7, mobKills: 0, deaths: 0, points: 70, currentStreak: 7, bestStreak: 7 });
+      this.client.stubs.variable.variableControllerUpdate!.onFirstCall().rejects(new Error('Request failed with status code 503'));
+
+      ok(await death(this, killer));
+      expect(statsOf(this, this.player.id)).to.include({ deaths: 0, currentStreak: 7 });
+      expect(statsOf(this, killer.player.id)).to.include({ pvpKills: 1, points: 10 });
+      expect(this.currency.balanceOf(killer.player.id)).to.equal(10);
+      expect(broadcasts(this)).to.deep.equal([]);
     },
   }),
 

@@ -521,7 +521,7 @@
         },
         {
           "version": "1.1.0",
-          "sha256": "d37d29f985a1935af4f791fc0750c87bdaf57af61cf2e146a2c9facd42b6c8eb",
+          "sha256": "fb47995d9000dd467321593641fae2e6281b049e6230e2576223435755665ac9",
           "requiredCapabilities": [
             "chat.send"
           ],

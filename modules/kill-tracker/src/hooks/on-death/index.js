@@ -29,22 +29,22 @@ async function main() {
     return;
   }
 
-  // Process victim (the player who died). The repeat check is part of this save: when it fails the hook
-  // stops here and credits nobody, so the same death delivered again is handled once, as a whole.
-  let booked;
+  // Process victim (the player who died). Takaro runs a hook once (no retries), so a death that could
+  // not be saved must not cost the killer the kill: the plain PvP kill is still booked below, without a
+  // shutdown bonus (the streak of the victim was not reset and can still be ended later).
+  let endedStreak = 0;
   try {
-    booked = await bookDeath(gameServerId, moduleId, player.id, config, eventData);
+    const booked = await bookDeath(gameServerId, moduleId, player.id, config, eventData);
+    if (!booked) {
+      console.log(`on-death: this death of ${player.name} was already counted, ignored`);
+      return;
+    }
+    // Only a streak that was really reset (and saved) counts as ended.
+    endedStreak = booked.endedStreak;
+    console.log(`on-death: victim=${player.name}, deaths=${booked.stats.deaths}, points=${booked.stats.points}, streak=${booked.stats.currentStreak}, endedStreak=${endedStreak}`);
   } catch (err) {
-    console.error(`on-death: failed to save the death of ${player.name}, nothing counted or paid: ${err}`);
-    throw err;
+    console.error(`on-death: the death of ${player.name} was not saved (no death counted, no shutdown bonus), the kill is still credited: ${err}`);
   }
-  if (!booked) {
-    console.log(`on-death: this death of ${player.name} was already counted, ignored`);
-    return;
-  }
-  // Only a streak that was really reset (and saved) counts as ended.
-  const endedStreak = booked.endedStreak;
-  console.log(`on-death: victim=${player.name}, deaths=${booked.stats.deaths}, points=${booked.stats.points}, streak=${booked.stats.currentStreak}, endedStreak=${endedStreak}`);
 
   // Process attacker if there is one and they are not the victim (suicide check)
   const attackerGameId = eventData && eventData.attacker && eventData.attacker.gameId;
@@ -87,11 +87,11 @@ async function main() {
   // Shutdown: this death ended a streak (saved above), and the killer is not on cooldown for this victim.
   let shutdown = false;
   let shutdownPoints = 0;
-  let cooldown = 'none';
+  let cooldown = { state: 'none', rowId: null };
   if (config.shutdownEnabled && config.streakResetOnDeath && endedStreak >= config.shutdownMinStreak) {
     try {
       cooldown = await claimShutdownCooldown(gameServerId, moduleId, attackerPog.playerId, player.id, config);
-      shutdown = cooldown !== 'blocked';
+      shutdown = cooldown.state !== 'blocked';
     } catch (err) {
       console.error(`on-death: shutdown cooldown gate failed, no shutdown bonus: ${err}`);
     }
@@ -104,10 +104,8 @@ async function main() {
     kill = await bookKill(gameServerId, moduleId, attackerPog.playerId, 'pvp', config, config.pvpKillPoints, multiplier, shutdownPoints);
   } catch (err) {
     // Certainly not booked: the killer must not be left with a cooldown for a bonus they did not get.
-    // After a server error the save may have gone through, so the cooldown stays.
-    if (cooldown === 'free' && wasNotSaved(err)) {
-      await releaseShutdownCooldown(gameServerId, moduleId, attackerPog.playerId, player.id);
-    }
+    // After any other error the save may have gone through, so the cooldown stays.
+    if (cooldown.state === 'free' && wasNotSaved(err)) await releaseShutdownCooldown(cooldown.rowId);
     console.error(`on-death: failed to save the kill of ${attackerName}, nothing paid: ${err}`);
     throw err;
   }
