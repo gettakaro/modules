@@ -7,6 +7,7 @@ import {
   shutdownBonus,
   claimShutdownCooldown,
   releaseShutdownCooldown,
+  wasNotSaved,
   getCurrencyName,
   broadcast,
   postDiscord,
@@ -28,20 +29,22 @@ async function main() {
     return;
   }
 
-  // Process victim (the player who died); if this throws, attacker processing still runs below
-  let endedStreak = 0;
+  // Process victim (the player who died). The repeat check is part of this save: when it fails the hook
+  // stops here and credits nobody, so the same death delivered again is handled once, as a whole.
+  let booked;
   try {
-    const booked = await bookDeath(gameServerId, moduleId, player.id, config, eventData);
-    if (!booked) {
-      console.log(`on-death: this death of ${player.name} was already counted, ignored`);
-      return;
-    }
-    // Only a streak that was really reset (and saved) counts as ended.
-    endedStreak = booked.endedStreak;
-    console.log(`on-death: victim=${player.name}, deaths=${booked.stats.deaths}, points=${booked.stats.points}, streak=${booked.stats.currentStreak}, endedStreak=${endedStreak}`);
+    booked = await bookDeath(gameServerId, moduleId, player.id, config, eventData);
   } catch (err) {
-    console.error(`on-death: failed to process victim stats for ${player.name}: ${err} — continuing to attacker processing`);
+    console.error(`on-death: failed to save the death of ${player.name}, nothing counted or paid: ${err}`);
+    throw err;
   }
+  if (!booked) {
+    console.log(`on-death: this death of ${player.name} was already counted, ignored`);
+    return;
+  }
+  // Only a streak that was really reset (and saved) counts as ended.
+  const endedStreak = booked.endedStreak;
+  console.log(`on-death: victim=${player.name}, deaths=${booked.stats.deaths}, points=${booked.stats.points}, streak=${booked.stats.currentStreak}, endedStreak=${endedStreak}`);
 
   // Process attacker if there is one and they are not the victim (suicide check)
   const attackerGameId = eventData && eventData.attacker && eventData.attacker.gameId;
@@ -100,8 +103,12 @@ async function main() {
   try {
     kill = await bookKill(gameServerId, moduleId, attackerPog.playerId, 'pvp', config, config.pvpKillPoints, multiplier, shutdownPoints);
   } catch (err) {
-    // The bonus was not booked: the killer must not be left with a cooldown for it.
-    if (cooldown === 'free') await releaseShutdownCooldown(gameServerId, moduleId, attackerPog.playerId, player.id);
+    // Certainly not booked: the killer must not be left with a cooldown for a bonus they did not get.
+    // After a server error the save may have gone through, so the cooldown stays.
+    if (cooldown === 'free' && wasNotSaved(err)) {
+      await releaseShutdownCooldown(gameServerId, moduleId, attackerPog.playerId, player.id);
+    }
+    console.error(`on-death: failed to save the kill of ${attackerName}, nothing paid: ${err}`);
     throw err;
   }
   const { stats: attackerStats, pointsEarned, bonusAwarded, namedStreak, namedBonus } = kill;

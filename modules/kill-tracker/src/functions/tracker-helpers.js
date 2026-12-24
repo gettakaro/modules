@@ -109,7 +109,19 @@ export async function updatePlayerStats(gameServerId, moduleId, playerId, mutate
       if (status !== 409 && status !== 404) throw err;
     }
   }
-  throw new Error(`stats of player ${playerId} changed ${STATS_WRITE_ATTEMPTS} times in a row, not saved`);
+  const busy = new Error(`stats of player ${playerId} changed ${STATS_WRITE_ATTEMPTS} times in a row, not saved`);
+  busy.notSaved = true;
+  throw busy;
+}
+
+/**
+ * True when a failed updatePlayerStats certainly stored nothing: its retries ran out, or Takaro refused
+ * the request (4xx). After a 5xx or no answer at all the write may have been stored.
+ */
+export function wasNotSaved(err) {
+  if (err && err.notSaved) return true;
+  const status = httpStatus(err);
+  return status !== null && status >= 400 && status < 500;
 }
 
 export async function getAllPlayerStats(gameServerId, moduleId) {
@@ -364,7 +376,7 @@ async function incrementVariable(gameServerId, moduleId, playerId, key, amount, 
   if (playerId) body.playerId = playerId;
   if (ttlMs) body.expiresAt = new Date(Date.now() + Math.max(ttlMs, 1000)).toISOString();
   const res = await takaro.variable.variableControllerIncrement(body);
-  return Number(res.data.data.value);
+  return res.data.data;
 }
 
 function wholeNumber(value) {
@@ -454,16 +466,30 @@ const cooldownKey = (victimPlayerId) => `kt_sd:${victimPlayerId}`;
 export async function claimShutdownCooldown(gameServerId, moduleId, killerPlayerId, victimPlayerId, config) {
   const cooldownMs = config.shutdownCooldownMinutes * 60 * 1000;
   if (!(cooldownMs > 0)) return 'none';
-  const value = await incrementVariable(gameServerId, moduleId, killerPlayerId, cooldownKey(victimPlayerId), 1, cooldownMs);
-  if (value === 1) return 'free';
+  const key = cooldownKey(victimPlayerId);
+  let row = await incrementVariable(gameServerId, moduleId, killerPlayerId, key, 1, cooldownMs);
+  // A cooldown row always starts at 1 and always ends by itself. A row below 1, or a counted row without
+  // an end, is broken (it would block this pair forever): remove it and claim again.
+  let broken = Number(row.value) < 1;
+  if (!broken && Number(row.value) > 1) {
+    const stored = await findVariable(gameServerId, moduleId, key, killerPlayerId);
+    broken = Boolean(stored) && !stored.expiresAt;
+  }
+  if (broken) {
+    console.log(`kill-tracker: broken shutdown cooldown row of ${killerPlayerId} on ${victimPlayerId} (value ${row.value}), replaced`);
+    await takaro.variable.variableControllerDelete(row.id);
+    row = await incrementVariable(gameServerId, moduleId, killerPlayerId, key, 1, cooldownMs);
+  }
+  if (Number(row.value) === 1) return 'free';
   console.log(`kill-tracker: shutdown of ${victimPlayerId} by ${killerPlayerId} is inside the cooldown, no bonus`);
   return 'blocked';
 }
 
-/** Gives a claimed cooldown back when the shutdown it was claimed for could not be booked. */
+/** Gives a claimed cooldown back (the row is deleted) when the shutdown it was claimed for was not booked. */
 export async function releaseShutdownCooldown(gameServerId, moduleId, killerPlayerId, victimPlayerId) {
   try {
-    await incrementVariable(gameServerId, moduleId, killerPlayerId, cooldownKey(victimPlayerId), -1);
+    const row = await findVariable(gameServerId, moduleId, cooldownKey(victimPlayerId), killerPlayerId);
+    if (row) await takaro.variable.variableControllerDelete(row.id);
   } catch (err) {
     console.error(`kill-tracker: could not give back the shutdown cooldown of ${killerPlayerId} on ${victimPlayerId}: ${err}`);
   }
