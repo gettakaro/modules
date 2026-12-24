@@ -505,15 +505,23 @@
     },
     {
       "name": "kill-tracker",
-      "description": "Kill/Death Tracker — tracks player kills, deaths, and points with streaks, leaderboards, and seasonal resets.",
-      "latestVersion": "1.0.0",
+      "description": "Kill/Death Tracker: points for PvP and mob kills, death penalty, streak bonuses, `stats`, `top` leaderboard, `killstreaks` and seasonal resets. Optional: named killstreaks (Killing Spree, Rampage, ...), a shutdown bonus for ending someone's streak, PvP-only streaks and a Discord kill feed. Points can be paid as currency.",
+      "latestVersion": "1.1.0",
       "versions": [
-        "1.0.0"
+        "1.0.0",
+        "1.1.0"
       ],
       "versionDetails": [
         {
           "version": "1.0.0",
           "sha256": "85e17ae55ecbc846eccf2c30f331ccb208949fb9cb19f5ac50bfdb6bf937ce3a",
+          "requiredCapabilities": [
+            "chat.send"
+          ]
+        },
+        {
+          "version": "1.1.0",
+          "sha256": "d6d451a819618c88cd5615cb695b6f5111bc47504a8f03b7f1902fd1de67a91c",
           "requiredCapabilities": [
             "chat.send"
           ]

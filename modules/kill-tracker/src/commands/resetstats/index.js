@@ -4,6 +4,8 @@ import {
   deletePlayerStats,
   getSeasonInfo,
   setSeasonInfo,
+  getSettings,
+  restOfLine,
 } from './tracker-helpers.js';
 
 async function main() {
@@ -14,12 +16,14 @@ async function main() {
     throw new TakaroUserError('You do not have permission to reset kill stats.');
   }
 
-  const targetName = args.player && args.player.trim();
+  const { prefix } = await getSettings(gameServerId);
+  // Takaro hands over only the first word of a text argument: read the whole line, so names with spaces work.
+  const targetName = restOfLine(data.chatMessage, prefix, args.player);
 
   // Require explicit argument: "?" is the sentinel default — show usage if omitted.
   if (!targetName || targetName === '?') {
     throw new TakaroUserError(
-      'Please specify a target. Use "/resetstats all" to reset all stats and start a new season, or "/resetstats <player>" to reset a specific player.',
+      `Please specify a target. Use "${prefix}resetstats all" to reset all stats and start a new season, or "${prefix}resetstats <player>" to reset a specific player.`,
     );
   }
 

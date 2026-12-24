@@ -5,6 +5,7 @@ import {
   getSeasonInfo,
   formatKD,
   sortByRank,
+  pmLines,
 } from './tracker-helpers.js';
 
 async function main() {
@@ -48,7 +49,8 @@ async function main() {
 
   console.log(`stats: player=${player.name}, points=${stats.points}, rank=${rankDisplay}, kills=${stats.kills}, deaths=${stats.deaths}`);
 
-  await pog.pm(lines.join('\n'));
+  // One message per line: some games (7 Days to Die) show a line break as raw text.
+  await pmLines(pog, lines);
 }
 
 await main();

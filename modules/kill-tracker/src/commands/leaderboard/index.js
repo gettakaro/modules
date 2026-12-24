@@ -4,11 +4,14 @@ import {
   getSeasonInfo,
   formatKD,
   sortByRank,
+  readConfig,
+  getSettings,
+  pmLines,
 } from './tracker-helpers.js';
 
 async function main() {
   const { pog, gameServerId, arguments: args, module: mod } = data;
-  const config = mod.userConfig;
+  const config = readConfig(mod.userConfig);
   const moduleId = mod.moduleId;
 
   if (!checkPermission(pog, 'KILL_TRACKER_VIEW_STATS')) {
@@ -65,13 +68,12 @@ async function main() {
   }
 
   if (page < totalPages) {
-    // Note: '/top' is hardcoded here because modules cannot access the server's configured command
-    // prefix at runtime. The standard prefix '/' is used as a fallback. Admins using a custom
-    // prefix will need to substitute accordingly.
-    lines.push(`Use /top ${page + 1} to see the next page.`);
+    const { prefix } = await getSettings(gameServerId);
+    lines.push(`Use ${prefix}top ${page + 1} to see the next page.`);
   }
 
-  await pog.pm(lines.join('\n'));
+  // One message per line: some games (7 Days to Die) show a line break as raw text.
+  await pmLines(pog, lines);
 }
 
 await main();
