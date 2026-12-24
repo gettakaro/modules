@@ -1,5 +1,5 @@
 import { data, takaro, TakaroUserError, checkPermission } from '@takaro/helpers';
-import { getAllPlayerStats, readConfig, getSettings, pmLines, oneLine } from './tracker-helpers.js';
+import { getAllPlayerStats, readConfig, getPrefix, pmLines, oneLine } from './tracker-helpers.js';
 
 const TOP_SIZE = 5;
 
@@ -47,7 +47,7 @@ async function main() {
     `Your streak: ${myStreak}${nameOf(myStreak)} | Best: ${best}${next ? ` | Next: ${next.name} at ${next.kills} kills` : ''}`,
   );
   if (myStreak === 0) {
-    const { prefix } = await getSettings(gameServerId);
+    const prefix = await getPrefix(gameServerId);
     lines.push(`Get a kill to start a streak. ${prefix}stats shows all your numbers.`);
   }
 

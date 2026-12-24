@@ -521,10 +521,11 @@
         },
         {
           "version": "1.1.0",
-          "sha256": "d6d451a819618c88cd5615cb695b6f5111bc47504a8f03b7f1902fd1de67a91c",
+          "sha256": "2e142fe6a3b3b0c7552fe32787e48df7f3b7d0f60f34663cca0ac84bd4f22aef",
           "requiredCapabilities": [
             "chat.send"
-          ]
+          ],
+          "minTakaroVersion": "2.7.0"
         }
       ]
     },

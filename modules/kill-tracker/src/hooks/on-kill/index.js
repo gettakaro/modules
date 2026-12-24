@@ -1,13 +1,9 @@
 import { data, takaro, checkPermission } from '@takaro/helpers';
 import {
-  getPlayerStats,
-  setPlayerStats,
-  recordKill,
+  bookKill,
   readConfig,
-  isChatEvent,
-  claimEvent,
-  claimMilestone,
-  getSettings,
+  isRealEvent,
+  getCurrencyName,
   broadcast,
   postDiscord,
   discordName,
@@ -23,20 +19,14 @@ async function main() {
     console.log('on-kill: event without a known player, ignored');
     return;
   }
-  if (isChatEvent(eventData)) {
-    console.log('on-kill: event was read from a chat line, ignored (not a real kill)');
+  if (!isRealEvent(eventData, 'kill')) {
+    console.log('on-kill: the log line of this event only quotes a kill (chat or command echo), ignored');
     return;
   }
 
   // PvP kills (victim has gameId) are handled by on-death hook; skip here.
   if (eventData && eventData.victim && eventData.victim.gameId) {
     console.log(`on-kill: skipping PvP kill, victim is a player (gameId=${eventData.victim.gameId})`);
-    return;
-  }
-
-  const eventExtra = `${(eventData && eventData.entity) || ''}:${(eventData && eventData.weapon) || ''}`;
-  if (!(await claimEvent(gameServerId, moduleId, player.id, 'k', eventData, eventExtra))) {
-    console.log(`on-kill: kill by ${player.name} at ${eventData.timestamp} was already handled, ignored`);
     return;
   }
 
@@ -53,19 +43,15 @@ async function main() {
   const multiplierPerm = pog ? checkPermission(pog, 'KILL_TRACKER_MULTIPLIER') : null;
   const multiplier = (multiplierPerm && multiplierPerm.count > 0) ? multiplierPerm.count : 1;
 
-  const stats = await getPlayerStats(gameServerId, moduleId, player.id);
-
-  const kill = recordKill(stats, 'mob', config, config.mobKillPoints, multiplier);
-  const { pointsEarned } = kill;
-  const { bonusAwarded, namedStreak, namedBonus } = await claimMilestone(gameServerId, moduleId, player.id, stats, kill);
+  // Stats are saved inside bookKill, BEFORE any broadcast or payout
+  const kill = await bookKill(gameServerId, moduleId, player.id, 'mob', config, config.mobKillPoints, multiplier);
+  const { stats, pointsEarned, bonusAwarded, namedStreak, namedBonus } = kill;
 
   console.log(`on-kill: mob kill player=${player.name}, mobKills=${stats.mobKills}, streak=${stats.currentStreak}, pointsEarned=${pointsEarned}, bonus=${bonusAwarded}, namedBonus=${namedBonus}, totalPoints=${stats.points}`);
 
-  // Save stats BEFORE any broadcasts so data is persisted even if broadcast fails
-  await setPlayerStats(gameServerId, moduleId, player.id, stats);
-
   const streakBonus = bonusAwarded + namedBonus;
-  const currencyName = config.awardCurrency && namedStreak ? (await getSettings(gameServerId)).currency : '';
+  const milestone = Boolean(namedStreak) || bonusAwarded > 0;
+  const currencyName = config.awardCurrency && milestone ? await getCurrencyName(gameServerId) : '';
 
   if (namedStreak) {
     if (config.streakBroadcast) {
@@ -94,7 +80,7 @@ async function main() {
     }
   }
 
-  if ((namedStreak || bonusAwarded > 0) && config.discordPostStreaks) {
+  if (milestone && config.discordPostStreaks) {
     await postDiscord(config, [
       `🔥 **${discordName(player.name)}** is on a ${stats.currentStreak}-kill streak${namedStreak ? `: **${discordName(namedStreak.name)}**` : ''}!${rewardText(streakBonus, config, currencyName)}`,
     ]);

@@ -4,7 +4,7 @@ import {
   deletePlayerStats,
   getSeasonInfo,
   setSeasonInfo,
-  getSettings,
+  getPrefix,
   restOfLine,
 } from './tracker-helpers.js';
 
@@ -16,7 +16,7 @@ async function main() {
     throw new TakaroUserError('You do not have permission to reset kill stats.');
   }
 
-  const { prefix } = await getSettings(gameServerId);
+  const prefix = await getPrefix(gameServerId);
   // Takaro hands over only the first word of a text argument: read the whole line, so names with spaces work.
   const targetName = restOfLine(data.chatMessage, prefix, args.player);
 

@@ -1,15 +1,15 @@
 import { data, takaro, checkPermission } from '@takaro/helpers';
 import {
   getPlayerStats,
-  setPlayerStats,
-  recordKill,
+  updatePlayerStats,
+  bookKill,
   readConfig,
-  isChatEvent,
-  claimEvent,
-  claimMilestone,
+  isRealEvent,
+  claimDeath,
+  takeStreak,
   shutdownBonus,
-  claimShutdown,
-  getSettings,
+  claimShutdownCooldown,
+  getCurrencyName,
   broadcast,
   postDiscord,
   discordName,
@@ -25,31 +25,41 @@ async function main() {
     console.log('on-death: event without a known player, ignored');
     return;
   }
-  if (isChatEvent(eventData)) {
-    console.log('on-death: event was read from a chat line, ignored (not a real death)');
-    return;
-  }
-  if (!(await claimEvent(gameServerId, moduleId, player.id, 'd', eventData))) {
-    console.log(`on-death: death of ${player.name} at ${eventData.timestamp} was already handled, ignored`);
+  if (!isRealEvent(eventData, 'death')) {
+    console.log('on-death: the log line of this event only quotes a death (chat or command echo), ignored');
     return;
   }
 
   // Process victim (the player who died); if this throws, attacker processing still runs below
   let endedStreak = 0;
   try {
-    const victimStats = await getPlayerStats(gameServerId, moduleId, player.id);
-    const streakBefore = victimStats.currentStreak;
-    victimStats.deaths += 1;
-    victimStats.points = Math.max(0, victimStats.points - config.deathPenalty);
-
-    if (config.streakResetOnDeath) {
-      victimStats.currentStreak = 0;
+    const seen = await getPlayerStats(gameServerId, moduleId, player.id);
+    if (!(await claimDeath(gameServerId, moduleId, player.id, eventData, seen))) {
+      console.log(`on-death: this death of ${player.name} was already handled, ignored`);
+      return;
     }
 
-    console.log(`on-death: victim=${player.name}, deaths=${victimStats.deaths}, points=${victimStats.points}, streak=${victimStats.currentStreak}`);
-    await setPlayerStats(gameServerId, moduleId, player.id, victimStats);
-    // Only a streak that was really reset (and saved) counts as ended.
-    if (config.streakResetOnDeath) endedStreak = streakBefore;
+    // The streak is taken off its atomic counter: only this death can end it, whatever else runs now.
+    let taken = null;
+    if (config.streakResetOnDeath) {
+      try {
+        taken = await takeStreak(gameServerId, moduleId, player.id, seen);
+        endedStreak = taken.ended;
+      } catch (err) {
+        console.error(`on-death: streak counter not available for ${player.name}, no shutdown bonus for this death: ${err}`);
+      }
+    }
+
+    const victimStats = await updatePlayerStats(gameServerId, moduleId, player.id, (s) => {
+      s.deaths += 1;
+      s.points = Math.max(0, s.points - config.deathPenalty);
+      if (config.streakResetOnDeath) {
+        s.currentStreak = taken ? taken.remaining : 0;
+        if (taken) s.streakV = 2;
+      }
+      if (eventData && eventData.timestamp) s.lastDeathTs = String(eventData.timestamp);
+    });
+    console.log(`on-death: victim=${player.name}, deaths=${victimStats.deaths}, points=${victimStats.points}, streak=${victimStats.currentStreak}, endedStreak=${endedStreak}`);
   } catch (err) {
     console.error(`on-death: failed to process victim stats for ${player.name}: ${err} — continuing to attacker processing`);
   }
@@ -92,34 +102,27 @@ async function main() {
   const multiplierPerm = checkPermission(attackerPog, 'KILL_TRACKER_MULTIPLIER');
   const multiplier = (multiplierPerm && multiplierPerm.count > 0) ? multiplierPerm.count : 1;
 
-  const attackerStats = await getPlayerStats(gameServerId, moduleId, attackerPog.playerId);
-  const kill = recordKill(attackerStats, 'pvp', config, config.pvpKillPoints, multiplier);
-  const { pointsEarned } = kill;
-  const { bonusAwarded, namedStreak, namedBonus } = await claimMilestone(gameServerId, moduleId, attackerPog.playerId, attackerStats, kill);
-
-  // Shutdown: the victim's streak ended by another player. The claim is atomic, so it is paid once.
+  // Shutdown: this death ended a streak (taken above), and the killer is not on cooldown for this victim.
   let shutdown = false;
   let shutdownPoints = 0;
   if (config.shutdownEnabled && config.streakResetOnDeath && endedStreak >= config.shutdownMinStreak) {
     try {
-      shutdown = await claimShutdown(gameServerId, moduleId, attackerPog.playerId, player.id, config);
+      shutdown = await claimShutdownCooldown(gameServerId, moduleId, attackerPog.playerId, player.id, config);
     } catch (err) {
-      console.error(`on-death: shutdown gate failed, no shutdown bonus: ${err}`);
+      console.error(`on-death: shutdown cooldown gate failed, no shutdown bonus: ${err}`);
     }
-    if (shutdown) {
-      shutdownPoints = shutdownBonus(config, endedStreak);
-      attackerStats.points += shutdownPoints;
-    }
+    if (shutdown) shutdownPoints = shutdownBonus(config, endedStreak);
   }
+
+  // Stats are saved inside bookKill, BEFORE any broadcast or payout
+  const kill = await bookKill(gameServerId, moduleId, attackerPog.playerId, 'pvp', config, config.pvpKillPoints, multiplier, shutdownPoints);
+  const { stats: attackerStats, pointsEarned, bonusAwarded, namedStreak, namedBonus } = kill;
 
   console.log(`on-death: attacker=${attackerName}, pvpKills=${attackerStats.pvpKills}, streak=${attackerStats.currentStreak}, pointsEarned=${pointsEarned}, bonus=${bonusAwarded}, namedBonus=${namedBonus}, shutdown=${shutdown ? `${endedStreak} (+${shutdownPoints})` : 'no'}, totalPoints=${attackerStats.points}`);
 
-  // Save stats BEFORE any broadcasts so data is persisted even if broadcast fails
-  await setPlayerStats(gameServerId, moduleId, attackerPog.playerId, attackerStats);
-
   const streakBonus = bonusAwarded + namedBonus;
-  const needsCurrencyName = config.awardCurrency && (namedStreak || shutdown);
-  const currencyName = needsCurrencyName ? (await getSettings(gameServerId)).currency : '';
+  const milestone = Boolean(namedStreak) || bonusAwarded > 0;
+  const currencyName = config.awardCurrency && (milestone || shutdown) ? await getCurrencyName(gameServerId) : '';
   const discordLines = [];
 
   if (config.discordPostPvpKills) {
@@ -141,14 +144,21 @@ async function main() {
       `streak for ${attackerName}`,
     );
   }
-  if ((namedStreak || bonusAwarded > 0) && config.discordPostStreaks) {
+  if (milestone && config.discordPostStreaks) {
     discordLines.push(
       `🔥 **${discordName(attackerName)}** is on a ${attackerStats.currentStreak}-kill streak${namedStreak ? `: **${discordName(namedStreak.name)}**` : ''}!${rewardText(streakBonus, config, currencyName)}`,
     );
   }
 
   if (config.killBroadcast) {
-    await broadcast(gameServerId, `${attackerName} eliminated ${player.name} in PvP! (+${pointsEarned} points)`, `PvP kill for ${attackerName}`);
+    try {
+      await takaro.gameserver.gameServerControllerSendMessage(gameServerId, {
+        message: `${attackerName} eliminated ${player.name} in PvP! (+${pointsEarned} points)`,
+        opts: {},
+      });
+    } catch (err) {
+      console.error(`on-death: failed to broadcast PvP kill for ${attackerName}: ${err}`);
+    }
   }
 
   if (shutdown) {

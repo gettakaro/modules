@@ -5,7 +5,7 @@ import {
   formatKD,
   sortByRank,
   readConfig,
-  getSettings,
+  getPrefix,
   pmLines,
 } from './tracker-helpers.js';
 
@@ -68,7 +68,7 @@ async function main() {
   }
 
   if (page < totalPages) {
-    const { prefix } = await getSettings(gameServerId);
+    const prefix = await getPrefix(gameServerId);
     lines.push(`Use ${prefix}top ${page + 1} to see the next page.`);
   }
 
