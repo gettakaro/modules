@@ -19,7 +19,7 @@ metadata:
       then open a pull request
 spec:
   workspace:
-    repo: git@github.com:gettakaro/modules.git
+    repo: https://github.com/gettakaro/modules.git
     ref: main  # every run starts from the fetched tip of main
     # Installed again in every workspace the runner materialises, so the agent can run the build and
     # registry commands. node_modules is left out of the snapshots by the default ephemeral globs.
