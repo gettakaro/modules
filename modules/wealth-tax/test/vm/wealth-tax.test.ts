@@ -124,7 +124,7 @@ const tests = [
     name: 'even with the run lock and done marker gone, the per-player gate stops a second tax this week',
     test: async function () {
       await tick(this);
-      for (const r of [...rowsLike(this, 'wt_done:'), ...rows(this, 'wt_run_lock')]) this.variables.delete(r.id);
+      for (const r of [...rowsLike(this, 'wt_done:'), ...rows(this, 'wt_run_lock')]) this.variables.delete(r.id, RUN);
       await tick(this);
       expect(bal(this, me(this))).to.equal(24700);
       expect(bal(this, cid(this))).to.equal(395000);
