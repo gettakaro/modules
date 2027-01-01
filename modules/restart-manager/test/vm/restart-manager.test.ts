@@ -46,15 +46,30 @@ const broadcasts = (t: ModuleTest) => t.messages.filter((m) => m.recipientGameId
 const consoleCommands = (t: ModuleTest) =>
   t.client.stubs.gameserver.gameServerControllerExecuteCommand!.getCalls().map((c) => (c.args[1] as { command: string }).command);
 
-/** Pretend to be a 7 Days to Die server whose console answers with these outputs. */
-function as7d2d(t: ModuleTest, outputs: Record<string, string>) {
+type Server = { type: string; game?: string | null };
+
+/** Pretend to be a server with this type and game identifier whose console answers with these outputs. */
+function asServer(t: ModuleTest, server: Server, outputs: Record<string, string>) {
   t.client.stubs.gameserver.gameServerControllerGetOne?.callsFake(async (id: string) =>
-    single({ id, name: 'Test server', type: 'SEVENDAYSTODIE', connectionInfo: '{}', reachable: true, enabled: true }),
+    single({ id, name: 'Test server', ...server, connectionInfo: '{}', reachable: true, enabled: true }),
   );
   t.client.stubs.gameserver.gameServerControllerExecuteCommand?.callsFake(async (_id: string, body?: { command?: string }) =>
     single({ rawResult: outputs[body?.command ?? ''] ?? '', success: true }),
   );
 }
+
+const as7d2d = (t: ModuleTest, outputs: Record<string, string>) => asServer(t, { type: 'SEVENDAYSTODIE' }, outputs);
+
+/** The console commands a due restart runs on each kind of server. */
+const RESTART_COMMANDS: { server: Server; commands: string[] }[] = [
+  { server: { type: 'GENERIC', game: '7d2d' }, commands: ['gettime', 'ggs BloodMoonDay', 'saveworld'] },
+  { server: { type: 'RUST' }, commands: ['server.save'] },
+  { server: { type: 'GENERIC', game: 'rust' }, commands: ['server.save'] },
+  { server: { type: 'GENERIC', game: 'minecraft' }, commands: ['save-all'] },
+  { server: { type: 'GENERIC', game: 'valheim' }, commands: ['other-save'] },
+  { server: { type: 'GENERIC', game: null }, commands: ['other-save'] },
+  { server: { type: 'GENERIC' }, commands: ['other-save'] },
+];
 
 const tests = [
   // ---------- restartstatus ----------
@@ -360,6 +375,71 @@ const tests = [
       expect(consoleCommands(this)).to.deep.equal(['gettime', 'ggs BloodMoonDay', 'saveworld']);
     },
   }),
+
+  createModuleTest({
+    name: '7D2D on the new connector (GENERIC/7d2d): a blood moon puts the restart on hold',
+    module: MODULE,
+    now: at(0),
+    setup: function () {
+      seedState(this, countdown());
+      asServer(
+        this,
+        { type: 'GENERIC', game: '7d2d' },
+        { gettime: 'Day 14, 22:30', 'ggs BloodMoonDay': 'GameStat.BloodMoonDay = 14' },
+      );
+    },
+    test: async function () {
+      await this.runCronJob('tick');
+      expect(this.client.stubs.gameserver.gameServerControllerShutdown).to.not.have.been.called;
+      expect(readState(this).pending.postponed.reason).to.equal('blood moon');
+    },
+  }),
+
+  createModuleTest({
+    name: '7D2D on the new connector: a restart on hold stays on hold while the blood moon lasts',
+    module: MODULE,
+    now: at(10),
+    setup: function () {
+      seedState(this, countdown({ postponed: { since: iso(at(0)), reason: 'blood moon', lastCheckAt: iso(at(0)) } }));
+      asServer(
+        this,
+        { type: 'GENERIC', game: '7d2d' },
+        { gettime: 'Day 15, 02:00', 'ggs BloodMoonDay': 'GameStat.BloodMoonDay = 14' },
+      );
+    },
+    test: async function () {
+      await this.runCronJob('tick');
+      expect(readState(this).pending.postponed).to.deep.include({ reason: 'blood moon', lastCheckAt: iso(at(10)) });
+    },
+  }),
+
+  ...RESTART_COMMANDS.map(({ server, commands }) =>
+    createModuleTest({
+      name: `restart on ${JSON.stringify(server)} runs ${commands.join(', ')} before the shutdown`,
+      module: MODULE,
+      now: at(0),
+      userConfig: {
+        gameCommands: {
+          sevenDaysToDie: { saveCommand: 'saveworld' },
+          rust: { saveCommand: 'server.save' },
+          minecraft: { saveCommand: 'save-all' },
+          other: { saveCommand: 'other-save' },
+        },
+      },
+      setup: function () {
+        seedState(this, countdown());
+        asServer(this, server, { gettime: 'Day 14, 12:00', 'ggs BloodMoonDay': 'GameStat.BloodMoonDay = 14' });
+      },
+      test: async function () {
+        await this.runCronJob('tick');
+        expect(consoleCommands(this)).to.deep.equal(commands);
+        const { gameServerControllerExecuteCommand: run, gameServerControllerShutdown: shutdown } =
+          this.client.stubs.gameserver;
+        expect(shutdown).to.have.been.calledOnce;
+        expect(run!.lastCall.calledBefore(shutdown!.firstCall)).to.be.true;
+      },
+    }),
+  ),
 
   createModuleTest({
     name: 'unreadable game time does not block the restart',
