@@ -156,29 +156,29 @@ export async function sendWarning(gameServerId, config, remainingMs, ctx, toDisc
   if (toDiscord) await announceDiscord(config, message);
 }
 
-// ---------- game type and commands ----------
+// ---------- game and commands ----------
 
-export async function getGameType(gameServerId) {
+/** Which entry of the gameCommands config applies to this game server. */
+export async function getGameKey(gameServerId) {
   try {
     const res = await takaro.gameserver.gameServerControllerGetOne(gameServerId);
-    return String(res.data.data.type || '');
+    const { type, game } = res.data.data;
+    // Servers on a Takaro connector all have type GENERIC; `game` is what the connector reports (may be null).
+    switch (type === 'GENERIC' ? game : type) {
+      case 'SEVENDAYSTODIE':
+      case '7d2d':
+        return 'sevenDaysToDie';
+      case 'RUST':
+      case 'rust':
+        return 'rust';
+      case 'minecraft':
+        return 'minecraft';
+      default:
+        return 'other';
+    }
   } catch (err) {
-    console.error(`restart-manager: could not read the game type: ${err}`);
-    return '';
-  }
-}
-
-/** Which entry of the gameCommands config applies to this Takaro game server type. */
-export function gameKey(type) {
-  switch (type) {
-    case 'SEVENDAYSTODIE':
-      return 'sevenDaysToDie';
-    case 'RUST':
-      return 'rust';
-    case 'MINECRAFT':
-      return 'minecraft';
-    default:
-      return 'other';
+    console.error(`restart-manager: could not read the game: ${err}`);
+    return 'other';
   }
 }
 
@@ -245,7 +245,7 @@ export async function countOnline(gameServerId) {
  * Returns why the restart should wait right now, or null when it is safe.
  * A check that errors does not block: a restart is often what a struggling server needs.
  */
-export async function unsafeReason({ gameServerId, moduleId, config, gameType, now }) {
+export async function unsafeReason({ gameServerId, moduleId, config, gameKey, now }) {
   const pvpMinutes = Number(config.pvpQuietMinutes) || 0;
   if (pvpMinutes > 0) {
     const lastPvp = await getLastPvpAt(gameServerId, moduleId);
@@ -264,7 +264,7 @@ export async function unsafeReason({ gameServerId, moduleId, config, gameType, n
     }
   }
 
-  if (config.bloodMoonDelay && gameType === 'SEVENDAYSTODIE') {
+  if (config.bloodMoonDelay && gameKey === 'sevenDaysToDie') {
     try {
       if (await bloodMoonActive(gameServerId, config)) return config.bloodMoonReason;
     } catch (err) {
@@ -301,8 +301,7 @@ const KICK_BATCH = 8;
  * so a failure here never loops.
  */
 export async function executeRestart({ gameServerId, config, ctx }) {
-  const gameType = await getGameType(gameServerId);
-  const commands = (config.gameCommands || {})[gameKey(gameType)] || {};
+  const commands = (config.gameCommands || {})[await getGameKey(gameServerId)] || {};
 
   const message = fill(config.restartingMessage, { prefix: ctx.prefix });
   await broadcast(gameServerId, message);

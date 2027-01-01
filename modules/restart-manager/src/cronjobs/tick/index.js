@@ -15,7 +15,7 @@ import {
   broadcast,
   announceDiscord,
   sendWarning,
-  getGameType,
+  getGameKey,
   unsafeReason,
   executeRestart,
   compileSchedules,
@@ -51,11 +51,6 @@ async function tick() {
   const warnings = warningList(config);
   const maxDelayMs = Math.max(0, Number(config.maxDelayMinutes) || 0) * MINUTE_MS;
   const resumeMinutes = Math.max(1, Math.round(Number(config.resumeCountdownMinutes) || 5));
-  let gameType = null;
-  const readGameType = async () => {
-    if (gameType === null) gameType = await getGameType(gameServerId);
-    return gameType;
-  };
 
   // Writes the state, keeping a restart that a command set or cancelled while this tick ran.
   const save = async () => {
@@ -143,7 +138,7 @@ async function tick() {
         await broadcast(gameServerId, message);
         await announceDiscord(config, message);
       } else {
-        const reason = await unsafeReason({ gameServerId, moduleId, config, gameType: await readGameType(), now });
+        const reason = await unsafeReason({ gameServerId, moduleId, config, gameKey: await getGameKey(gameServerId), now });
         if (reason) {
           console.log(`tick: still on hold: ${reason}`);
           pending.postponed.lastCheckAt = new Date(now).toISOString();
@@ -170,7 +165,7 @@ async function tick() {
 
   let forcedNow = false;
   if (!pending.forced && maxDelayMs > 0) {
-    const reason = await unsafeReason({ gameServerId, moduleId, config, gameType: await readGameType(), now });
+    const reason = await unsafeReason({ gameServerId, moduleId, config, gameKey: await getGameKey(gameServerId), now });
     if (reason && now < deadline) {
       console.log(`tick: putting the restart on hold: ${reason}`);
       pending.postponed = {
